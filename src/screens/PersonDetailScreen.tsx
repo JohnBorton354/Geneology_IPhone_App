@@ -1,21 +1,18 @@
 import React, { useLayoutEffect, useMemo, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable, Alert } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
 import type { RootStackScreenProps } from '../types/navigation';
 import { usePeople } from '../storage/PeopleContext';
 import { useTheme } from '../theme/ThemeContext';
 import { ThemeColors } from '../theme/colors';
 import { Person } from '../types/person';
 import PersonPickerModal from '../components/PersonPickerModal';
-import { formatDisplayDate } from '../utils/date';
+import { formatYear } from '../utils/date';
+import { fullNameWithSuffix } from '../utils/personName';
+import { appAlert } from '../components/AppAlert';
 
 type ParentRole = 'fatherId' | 'motherId';
 
 type Props = RootStackScreenProps<'PersonDetail'>;
-
-function fullName(p?: Person) {
-  if (!p) return 'Unknown';
-  return [p.firstName, p.middleName, p.lastName].filter(Boolean).join(' ');
-}
 
 export default function PersonDetailScreen({ route, navigation }: Props) {
   const { personId } = route.params;
@@ -24,6 +21,12 @@ export default function PersonDetailScreen({ route, navigation }: Props) {
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const person = getPerson(personId);
   const [addingChildRole, setAddingChildRole] = useState<ParentRole | null>(null);
+
+  const byId = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
+  function fullName(p?: Person) {
+    if (!p) return 'Unknown';
+    return fullNameWithSuffix(p, byId);
+  }
 
   const father = person?.fatherId ? getPerson(person.fatherId) : undefined;
   const mother = person?.motherId ? getPerson(person.motherId) : undefined;
@@ -72,7 +75,7 @@ export default function PersonDetailScreen({ route, navigation }: Props) {
       setAddingChildRole('motherId');
       return;
     }
-    Alert.alert('Add Child', `Add this child as the father or mother's side?`, [
+    appAlert('Add Child', `Add this child as the father or mother's side?`, [
       { text: 'Cancel', style: 'cancel' },
       { text: 'As Father', onPress: () => setAddingChildRole('fatherId') },
       { text: 'As Mother', onPress: () => setAddingChildRole('motherId') },
@@ -89,7 +92,7 @@ export default function PersonDetailScreen({ route, navigation }: Props) {
   }
 
   function handleRemoveChild(child: Person) {
-    Alert.alert('Remove Child', `Remove ${fullName(child)} as a child of ${fullName(person)}?`, [
+    appAlert('Remove Child', `Remove ${fullName(child)} as a child of ${fullName(person)}?`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',
@@ -106,7 +109,7 @@ export default function PersonDetailScreen({ route, navigation }: Props) {
   }
 
   function handleDelete() {
-    Alert.alert(
+    appAlert(
       'Delete Person',
       `Remove ${fullName(person)} from the family tree? This cannot be undone.`,
       [
@@ -129,15 +132,13 @@ export default function PersonDetailScreen({ route, navigation }: Props) {
         <Text style={styles.heroAvatarText}>{(person.firstName[0] ?? '?').toUpperCase()}</Text>
       </View>
       <Text style={styles.name}>{fullName(person)}</Text>
-      {!!person.maidenName && <Text style={styles.maiden}>née {person.maidenName}</Text>}
 
       <View style={styles.card}>
-        <InfoRow styles={styles} label="Born" value={formatDisplayDate(person.birthDate)} />
+        <InfoRow styles={styles} label="Born" value={formatYear(person.birthDate)} />
         <InfoRow styles={styles} label="Birth City" value={person.birthCity} />
         <InfoRow styles={styles} label="Birth State" value={person.birthState} />
         <InfoRow styles={styles} label="Birth Country" value={person.birthCountry} />
-        <InfoRow styles={styles} label="Died" value={formatDisplayDate(person.deathDate)} />
-        <InfoRow styles={styles} label="Maiden Name" value={person.maidenName} />
+        <InfoRow styles={styles} label="Died" value={formatYear(person.deathDate)} />
       </View>
 
       <Text style={styles.sectionTitle}>Family</Text>
@@ -146,18 +147,21 @@ export default function PersonDetailScreen({ route, navigation }: Props) {
           styles={styles}
           label="Father"
           person={father}
+          byId={byId}
           onPress={father ? () => navigation.push('PersonDetail', { personId: father.id }) : undefined}
         />
         <RelationRow
           styles={styles}
           label="Mother"
           person={mother}
+          byId={byId}
           onPress={mother ? () => navigation.push('PersonDetail', { personId: mother.id }) : undefined}
         />
         <RelationRow
           styles={styles}
-          label="Spouse"
+          label="Partner"
           person={spouse}
+          byId={byId}
           onPress={spouse ? () => navigation.push('PersonDetail', { personId: spouse.id }) : undefined}
         />
       </View>
@@ -226,11 +230,13 @@ function RelationRow({
   styles,
   label,
   person,
+  byId,
   onPress,
 }: {
   styles: Styles;
   label: string;
   person?: Person;
+  byId: Map<string, Person>;
   onPress?: () => void;
 }) {
   return (
@@ -241,7 +247,7 @@ function RelationRow({
     >
       {!!label && <Text style={styles.infoLabel}>{label}</Text>}
       <Text style={[styles.infoValue, onPress && styles.link, !label && { flex: 1 }]}>
-        {fullName(person)}
+        {person ? fullNameWithSuffix(person, byId) : 'Unknown'}
       </Text>
     </Pressable>
   );
@@ -264,7 +270,6 @@ function makeStyles(colors: ThemeColors) {
     },
     heroAvatarText: { color: colors.primaryText, fontSize: 34, fontWeight: '700' },
     name: { fontSize: 22, fontWeight: '700', textAlign: 'center', marginTop: 12, marginBottom: 2, color: colors.text },
-    maiden: { fontSize: 14, color: colors.textSecondary, textAlign: 'center', fontStyle: 'italic', marginBottom: 12 },
     sectionTitle: { fontSize: 13, fontWeight: '600', color: colors.textSecondary, marginTop: 20, marginBottom: 6, marginLeft: 4, textTransform: 'uppercase' },
     sectionHeaderRow: {
       flexDirection: 'row',

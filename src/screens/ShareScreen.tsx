@@ -7,9 +7,9 @@ import {
   SafeAreaView,
   ScrollView,
   FlatList,
-  Alert,
   ActivityIndicator,
 } from 'react-native';
+import { appAlert } from '../components/AppAlert';
 import Svg, {
   Circle,
   Polyline,
@@ -156,7 +156,7 @@ export default function ShareScreen({}: Props) {
 
   async function handleShareImage() {
     if (!svgRef.current || (!hasTree && !hasGlobe)) {
-      Alert.alert('Nothing to share', 'Add some family members first.');
+      appAlert('Nothing to share', 'Add some family members first.');
       return;
     }
     setBusy(true);
@@ -170,7 +170,7 @@ export default function ShareScreen({}: Props) {
         );
       });
     } catch (err) {
-      Alert.alert('Share failed', err instanceof Error ? err.message : String(err));
+      appAlert('Share failed', err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -178,14 +178,14 @@ export default function ShareScreen({}: Props) {
 
   async function handleExport(format: ExportFormat) {
     if (people.length === 0) {
-      Alert.alert('Nothing to export', 'Add some family members first.');
+      appAlert('Nothing to export', 'Add some family members first.');
       return;
     }
     setBusy(true);
     try {
       await exportPeople(people, format);
     } catch (err) {
-      Alert.alert('Export failed', err instanceof Error ? err.message : String(err));
+      appAlert('Export failed', err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -198,11 +198,11 @@ export default function ShareScreen({}: Props) {
       if (!picked) return;
 
       if (picked.people.length === 0) {
-        Alert.alert('Empty file', 'That file did not contain any family members.');
+        appAlert('Empty file', 'That file did not contain any family members.');
         return;
       }
 
-      Alert.alert(
+      appAlert(
         `Import ${picked.people.length} ${picked.people.length === 1 ? 'person' : 'people'}`,
         `From "${picked.name}". Replace your current family tree, or add these people alongside it?`,
         [
@@ -212,7 +212,7 @@ export default function ShareScreen({}: Props) {
         ]
       );
     } catch (err) {
-      Alert.alert('Import failed', err instanceof Error ? err.message : String(err));
+      appAlert('Import failed', err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -282,6 +282,33 @@ export default function ShareScreen({}: Props) {
                       >
                         Family Tree — {generationLabel}
                       </SvgText>
+                      {treeLayout.connectors.map((c) => {
+                        const trunkX = treeOffsetX + c.trunkX;
+                        const trunkTopY = treeTop + SECTION_TITLE_HEIGHT + c.trunkTopY;
+                        const busY = treeTop + SECTION_TITLE_HEIGHT + c.busY;
+                        const childXs = c.children.map((ch) => treeOffsetX + ch.x);
+                        const minX = Math.min(...childXs);
+                        const maxX = Math.max(...childXs);
+                        return (
+                          <React.Fragment key={c.id}>
+                            <Line x1={trunkX} y1={trunkTopY} x2={trunkX} y2={busY} stroke={colors.primary} strokeWidth={2} />
+                            {c.children.length > 1 && (
+                              <Line x1={minX} y1={busY} x2={maxX} y2={busY} stroke={colors.primary} strokeWidth={2} />
+                            )}
+                            {c.children.map((ch, i) => (
+                              <Line
+                                key={i}
+                                x1={treeOffsetX + ch.x}
+                                y1={busY}
+                                x2={treeOffsetX + ch.x}
+                                y2={treeTop + SECTION_TITLE_HEIGHT + ch.y}
+                                stroke={colors.primary}
+                                strokeWidth={2}
+                              />
+                            ))}
+                          </React.Fragment>
+                        );
+                      })}
                       {treeLayout.edges.map((edge) => (
                         <Line
                           key={edge.id}
@@ -289,9 +316,9 @@ export default function ShareScreen({}: Props) {
                           y1={treeTop + SECTION_TITLE_HEIGHT + edge.y1}
                           x2={treeOffsetX + edge.x2}
                           y2={treeTop + SECTION_TITLE_HEIGHT + edge.y2}
-                          stroke={edge.kind === 'spouse' ? colors.lineageLine : colors.primary}
+                          stroke={colors.lineageLine}
                           strokeWidth={2}
-                          strokeDasharray={edge.kind === 'spouse' ? '4,4' : undefined}
+                          strokeDasharray="4,4"
                         />
                       ))}
                       {treeLayout.nodes.map(({ person, x, y }) => (

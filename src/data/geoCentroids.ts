@@ -1,5 +1,6 @@
 import { Person } from '../types/person';
 import { GeoLabel } from './oceanLabels';
+import { CITIES } from './cityCentroids';
 
 export interface Coordinate {
   lat: number;
@@ -299,23 +300,57 @@ function resolveUsStateKey(raw?: string): string | undefined {
   return US_STATE_ABBREVIATIONS[key];
 }
 
-/** Resolves a person's birthplace to an approximate coordinate using an
- *  offline country/US-state centroid table — no network calls. Prefers the
- *  state-level centroid for US birthplaces (more precise than the whole
- *  country), falling back to the country centroid, then undefined. */
+const CITIES_BY_NAME = new Map<string, typeof CITIES>();
+for (const city of CITIES) {
+  const key = normalize(city.name);
+  if (!CITIES_BY_NAME.has(key)) CITIES_BY_NAME.set(key, []);
+  CITIES_BY_NAME.get(key)!.push(city);
+}
+
+/** Looks up a person's typed `birthCity` (free text) against the curated
+ *  city table. Several cities share a name (e.g. "Springfield"), so when a
+ *  name matches more than one entry, the person's recorded state/country is
+ *  used to disambiguate; with no disambiguator (or none of the candidates
+ *  match it) the first entry wins rather than resolving nothing. */
+function resolveCityCoordinate(
+  person: Person,
+  countryKey: string | undefined,
+  stateKey: string | undefined
+): Coordinate | undefined {
+  if (!person.birthCity) return undefined;
+  const candidates = CITIES_BY_NAME.get(normalize(person.birthCity));
+  if (!candidates || candidates.length === 0) return undefined;
+  if (candidates.length === 1) return candidates[0];
+
+  if (stateKey) {
+    const match = candidates.find((c) => c.state === stateKey);
+    if (match) return match;
+  }
+  if (countryKey) {
+    const match = candidates.find((c) => c.country === countryKey);
+    if (match) return match;
+  }
+  return candidates[0];
+}
+
+/** Resolves a person's birthplace to an approximate coordinate. Tries the
+ *  curated city table first (most precise — tracks roughly where *within*
+ *  a state/country someone was from), then the state-level centroid for US
+ *  birthplaces, then the country centroid, then undefined. All offline, no
+ *  network calls. */
 export function resolveBirthCoordinates(person: Person): Coordinate | undefined {
   const countryKey = resolveCountryKey(person.birthCountry);
+  const stateKey = countryKey === 'united states' ? resolveUsStateKey(person.birthState) : undefined;
 
-  if (countryKey === 'united states') {
-    const stateKey = resolveUsStateKey(person.birthState);
-    if (stateKey) return US_STATE_CENTROIDS[stateKey];
-  }
+  const cityCoord = resolveCityCoordinate(person, countryKey, stateKey);
+  if (cityCoord) return cityCoord;
 
+  if (stateKey) return US_STATE_CENTROIDS[stateKey];
   if (countryKey) return COUNTRY_CENTROIDS[countryKey];
 
   // No country given (or unrecognized) — a US state name alone is still useful.
-  const stateKey = resolveUsStateKey(person.birthState);
-  if (stateKey) return US_STATE_CENTROIDS[stateKey];
+  const fallbackStateKey = resolveUsStateKey(person.birthState);
+  if (fallbackStateKey) return US_STATE_CENTROIDS[fallbackStateKey];
 
   return undefined;
 }
@@ -326,7 +361,7 @@ const DISPLAY_NAME_OVERRIDES: Record<string, string> = {
   usa: 'United States',
 };
 
-function titleCase(key: string): string {
+export function titleCase(key: string): string {
   if (DISPLAY_NAME_OVERRIDES[key]) return DISPLAY_NAME_OVERRIDES[key];
   return key
     .split(' ')
@@ -358,3 +393,18 @@ export const COUNTRY_LABEL_POINTS: GeoLabel[] = Object.entries(COUNTRY_CENTROIDS
 export const US_STATE_LABEL_POINTS: GeoLabel[] = Object.entries(US_STATE_CENTROIDS).map(
   ([key, coord]) => ({ name: titleCase(key), lat: coord.lat, lon: coord.lon })
 );
+
+export interface CityLabel extends GeoLabel {
+  /** Properly-cased US state name (matches US_STATE_LABEL_POINTS' `name`),
+   *  when the city is in one — used to gate the label on how much of the
+   *  view that specific state currently occupies. */
+  state?: string;
+}
+
+/** City name + coordinate, for labeling the globe once zoomed in close. */
+export const CITY_LABEL_POINTS: CityLabel[] = CITIES.map((city) => ({
+  name: city.name,
+  lat: city.lat,
+  lon: city.lon,
+  state: city.state ? titleCase(city.state) : undefined,
+}));

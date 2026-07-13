@@ -1,18 +1,3 @@
-export const MONTH_NAMES = [
-  'January',
-  'February',
-  'March',
-  'April',
-  'May',
-  'June',
-  'July',
-  'August',
-  'September',
-  'October',
-  'November',
-  'December',
-];
-
 export interface DateParts {
   year: number;
   /** 1-indexed (1 = January). */
@@ -31,33 +16,23 @@ export function parseIsoDate(value?: string): DateParts | null {
   return { year, month, day };
 }
 
-export function formatIsoDate(year: number, month: number, day: number): string {
-  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-}
-
-/** Number of days in the given 1-indexed month. */
-export function daysInMonth(year: number, month: number): number {
-  return new Date(year, month, 0).getDate();
-}
-
-/** 0 (Sunday) – 6 (Saturday) for the given 1-indexed month/day. */
-export function dayOfWeek(year: number, month: number, day: number): number {
-  return new Date(year, month - 1, day).getDay();
-}
-
-/** "April 12, 1950" — falls back to the raw string for unparseable legacy data. */
-export function formatDisplayDate(value?: string): string | undefined {
-  const parts = parseIsoDate(value);
-  if (!parts) return value;
-  return `${MONTH_NAMES[parts.month - 1]} ${parts.day}, ${parts.year}`;
-}
-
 /** Just the year, for space-constrained displays (tree nodes, map pins). */
 export function formatYear(value?: string): string | undefined {
   const parts = parseIsoDate(value);
   if (parts) return String(parts.year);
   const match = value ? /^(\d{4})/.exec(value) : null;
   return match ? match[1] : value;
+}
+
+/** Selectable years for a year-only picker, most recent first — a year
+ *  ahead of now (for expected births) down to 500 years back. */
+export function yearOptions(): { label: string; value: string }[] {
+  const current = new Date().getFullYear();
+  const options: { label: string; value: string }[] = [];
+  for (let y = current + 1; y >= current - 500; y--) {
+    options.push({ label: String(y), value: String(y) });
+  }
+  return options;
 }
 
 /** Approximate birth-year span ("1920–1948", or "1920" if there's only one

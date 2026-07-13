@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $PSScriptRoot
 $pidFile = Join-Path $root '.expo-server.pid'
+$deviceFile = Join-Path $root '.expo-server.device'
 
 if (-not (Test-Path $pidFile)) {
     Write-Host 'No running dev server found (.expo-server.pid missing).'
@@ -20,3 +21,4 @@ if ($targetPid -and (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) 
 }
 
 Remove-Item $pidFile -Force
+Remove-Item $deviceFile -Force -ErrorAction SilentlyContinue

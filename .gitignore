@@ -38,6 +38,7 @@ yarn-error.*
 
 # dev server scripts
 .expo-server.pid
+.expo-server.device
 .expo-server.log
 
 # generated native folders

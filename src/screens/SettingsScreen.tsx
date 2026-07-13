@@ -5,6 +5,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { ThemeColors, ThemeName, THEME_LABELS, THEMES } from '../theme/colors';
 import { useTreeSettings } from '../storage/TreeSettingsContext';
 import { TREE_NAME_STYLES, TREE_NAME_STYLE_LABELS, exampleTreeName } from '../utils/treeName';
+import { useListSettings, LIST_TEXT_SIZES, LIST_TEXT_SIZE_LABELS } from '../storage/ListSettingsContext';
 
 type Props = TabScreenProps<'Settings'>;
 
@@ -19,6 +20,7 @@ const THEME_DESCRIPTIONS: Record<ThemeName, string> = {
 export default function SettingsScreen({}: Props) {
   const { themeName, colors, setThemeName } = useTheme();
   const { nameStyle, setNameStyle } = useTreeSettings();
+  const { listTextSize, setListTextSize } = useListSettings();
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
   return (
@@ -67,6 +69,29 @@ export default function SettingsScreen({}: Props) {
               </View>
               <View style={styles.cardText}>
                 <Text style={styles.cardTitle}>{TREE_NAME_STYLE_LABELS[style]}</Text>
+              </View>
+              <Text style={[styles.checkmark, !selected && styles.checkmarkHidden]}>✓</Text>
+            </Pressable>
+          );
+        })}
+
+        <Text style={[styles.sectionTitle, { marginTop: 20 }]}>List Text Size</Text>
+        <Text style={styles.sectionHint}>How large names and details appear in the List tab.</Text>
+        {LIST_TEXT_SIZES.map((size) => {
+          const selected = size === listTextSize;
+          return (
+            <Pressable
+              key={size}
+              style={[styles.card, selected && styles.cardSelected]}
+              onPress={() => setListTextSize(size)}
+            >
+              <View style={styles.exampleBadge}>
+                <Text style={[styles.exampleBadgeText, { fontSize: size === 'small' ? 12 : size === 'medium' ? 15 : 18 }]}>
+                  Aa
+                </Text>
+              </View>
+              <View style={styles.cardText}>
+                <Text style={styles.cardTitle}>{LIST_TEXT_SIZE_LABELS[size]}</Text>
               </View>
               <Text style={[styles.checkmark, !selected && styles.checkmarkHidden]}>✓</Text>
             </Pressable>

@@ -3,7 +3,13 @@ import { resolveBirthCoordinates } from '../data/geoCentroids';
 import { haversineMiles } from './geo';
 
 const DEG2RAD = Math.PI / 180;
-const JITTER_DEGREES = 1.5;
+// Small on purpose — this is a "don't perfectly overlap" nudge, not a real
+// offset. At 1.5° (the old value), narrow coastal states/countries (e.g.
+// New Jersey) could jitter a pin clean across their own coastline and out
+// over open water, since 1.5° of longitude is wider than the state itself
+// in places. 0.35° keeps the same visual decluttering without being able
+// to cross a typical coastline.
+const JITTER_DEGREES = 0.35;
 export const LONG_DISTANCE_MILES = 250;
 
 export interface ResolvedPerson {

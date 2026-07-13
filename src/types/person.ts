@@ -5,7 +5,6 @@ export interface Person {
   firstName: string;
   middleName?: string;
   lastName: string;
-  maidenName?: string;
   gender: Gender;
   birthDate?: string;
   birthCity?: string;

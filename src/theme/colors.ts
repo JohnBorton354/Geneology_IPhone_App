@@ -108,3 +108,23 @@ export const THEMES: Record<ThemeName, ThemeColors> = {
 };
 
 export const DEFAULT_THEME: ThemeName = 'default';
+
+/** Categorical, theme-independent palette for generation-coded UI (map pins
+ *  and their legend) — fixed hues rather than a per-theme color so a given
+ *  generation always reads as the same color regardless of the active
+ *  theme. Cycles via modulo for trees deeper than the palette. */
+export const GENERATION_COLORS = [
+  '#E63946',
+  '#F4A261',
+  '#E9C46A',
+  '#2A9D8F',
+  '#457B9D',
+  '#8E44AD',
+  '#D62894',
+  '#6B8E23',
+];
+
+export function colorForGeneration(generation: number): string {
+  const index = ((generation % GENERATION_COLORS.length) + GENERATION_COLORS.length) % GENERATION_COLORS.length;
+  return GENERATION_COLORS[index];
+}

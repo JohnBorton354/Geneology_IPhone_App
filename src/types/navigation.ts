@@ -9,6 +9,7 @@ export type RootStackParamList = {
 };
 
 export type TabParamList = {
+  Forest: undefined;
   FamilyList: undefined;
   FamilyTree: undefined;
   Map: undefined;
