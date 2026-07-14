@@ -68,6 +68,9 @@ interface ForestContextValue {
   /** Replaces one tree's people list — the mutation surface PeopleContext
    *  is built on. */
   setTreePeople: (treeId: string, people: Person[]) => Promise<void>;
+  /** Replaces *everything* — every tree, every person, every photo, and
+   *  which trees are checked — with a previously exported backup. */
+  restoreForest: (next: ForestState) => Promise<void>;
 }
 
 const ForestContext = createContext<ForestContextValue | undefined>(undefined);
@@ -206,6 +209,10 @@ export function ForestProvider({ children }: { children: React.ReactNode }) {
     });
   }
 
+  async function restoreForest(next: ForestState) {
+    await persist(next);
+  }
+
   return (
     <ForestContext.Provider
       value={{
@@ -219,6 +226,7 @@ export function ForestProvider({ children }: { children: React.ReactNode }) {
         mergeTrees,
         splitTree,
         setTreePeople,
+        restoreForest,
       }}
     >
       {children}

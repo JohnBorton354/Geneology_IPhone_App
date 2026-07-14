@@ -1,11 +1,12 @@
 import React, { useLayoutEffect, useMemo, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Pressable } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, Pressable, Image } from 'react-native';
 import type { RootStackScreenProps } from '../types/navigation';
 import { usePeople } from '../storage/PeopleContext';
 import { useTheme } from '../theme/ThemeContext';
 import { ThemeColors } from '../theme/colors';
 import { Person } from '../types/person';
 import PersonPickerModal from '../components/PersonPickerModal';
+import AppModal from '../components/AppModal';
 import { formatYear } from '../utils/date';
 import { fullNameWithSuffix } from '../utils/personName';
 import { appAlert } from '../components/AppAlert';
@@ -21,6 +22,7 @@ export default function PersonDetailScreen({ route, navigation }: Props) {
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const person = getPerson(personId);
   const [addingChildRole, setAddingChildRole] = useState<ParentRole | null>(null);
+  const [viewingPhotoIndex, setViewingPhotoIndex] = useState<number | null>(null);
 
   const byId = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
   function fullName(p?: Person) {
@@ -126,12 +128,34 @@ export default function PersonDetailScreen({ route, navigation }: Props) {
     );
   }
 
+  const photos = person.photos ?? [];
+
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-      <View style={styles.heroAvatar}>
-        <Text style={styles.heroAvatarText}>{(person.firstName[0] ?? '?').toUpperCase()}</Text>
-      </View>
+      {photos[0] ? (
+        <Pressable onPress={() => setViewingPhotoIndex(0)}>
+          <Image source={{ uri: photos[0] }} style={styles.heroAvatar} />
+        </Pressable>
+      ) : (
+        <View style={styles.heroAvatar}>
+          <Text style={styles.heroAvatarText}>{(person.firstName[0] ?? '?').toUpperCase()}</Text>
+        </View>
+      )}
       <Text style={styles.name}>{fullName(person)}</Text>
+
+      {photos.length > 1 && (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.photoThumbRow}
+        >
+          {photos.map((uri, i) => (
+            <Pressable key={i} onPress={() => setViewingPhotoIndex(i)}>
+              <Image source={{ uri }} style={[styles.photoThumb, i === 0 && styles.photoThumbProfile]} />
+            </Pressable>
+          ))}
+        </ScrollView>
+      )}
 
       <View style={styles.card}>
         <InfoRow styles={styles} label="Born" value={formatYear(person.birthDate)} />
@@ -210,6 +234,52 @@ export default function PersonDetailScreen({ route, navigation }: Props) {
       <Pressable style={styles.deleteButton} onPress={handleDelete}>
         <Text style={styles.deleteButtonText}>Delete Person</Text>
       </Pressable>
+
+      <AppModal
+        visible={viewingPhotoIndex !== null}
+        transparent
+        onRequestClose={() => setViewingPhotoIndex(null)}
+      >
+        <Pressable style={styles.photoViewerBackdrop} onPress={() => setViewingPhotoIndex(null)}>
+          {viewingPhotoIndex !== null && photos[viewingPhotoIndex] && (
+            <Image
+              source={{ uri: photos[viewingPhotoIndex] }}
+              style={styles.photoViewerImage}
+              resizeMode="contain"
+            />
+          )}
+          {photos.length > 1 && viewingPhotoIndex !== null && (
+            <View style={styles.photoViewerNavRow}>
+              <Pressable
+                style={styles.photoViewerNavButton}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  setViewingPhotoIndex((viewingPhotoIndex - 1 + photos.length) % photos.length);
+                }}
+                hitSlop={12}
+              >
+                <Text style={styles.photoViewerNavText}>‹ Prev</Text>
+              </Pressable>
+              <Text style={styles.photoViewerCount}>
+                {viewingPhotoIndex + 1} / {photos.length}
+              </Text>
+              <Pressable
+                style={styles.photoViewerNavButton}
+                onPress={(e) => {
+                  e.stopPropagation();
+                  setViewingPhotoIndex((viewingPhotoIndex + 1) % photos.length);
+                }}
+                hitSlop={12}
+              >
+                <Text style={styles.photoViewerNavText}>Next ›</Text>
+              </Pressable>
+            </View>
+          )}
+          <Pressable style={styles.photoViewerCloseButton} onPress={() => setViewingPhotoIndex(null)} hitSlop={12}>
+            <Text style={styles.photoViewerCloseText}>Close</Text>
+          </Pressable>
+        </Pressable>
+      </AppModal>
     </ScrollView>
   );
 }
@@ -269,6 +339,36 @@ function makeStyles(colors: ThemeColors) {
       marginTop: 8,
     },
     heroAvatarText: { color: colors.primaryText, fontSize: 34, fontWeight: '700' },
+    photoThumbRow: { marginTop: 12, gap: 8, paddingHorizontal: 4, alignSelf: 'center' },
+    photoThumb: { width: 48, height: 48, borderRadius: 8, backgroundColor: colors.surfaceAlt },
+    photoThumbProfile: { borderWidth: 2, borderColor: colors.primary },
+    photoViewerBackdrop: {
+      flex: 1,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: 'rgba(0,0,0,0.85)',
+      padding: 24,
+    },
+    photoViewerImage: { width: '100%', height: '70%' },
+    photoViewerNavRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 20,
+      marginTop: 20,
+    },
+    photoViewerNavButton: { paddingHorizontal: 10, paddingVertical: 8 },
+    photoViewerNavText: { color: '#FFFFFF', fontSize: 15, fontWeight: '600' },
+    photoViewerCount: { color: '#FFFFFF', fontSize: 13, opacity: 0.8 },
+    photoViewerCloseButton: {
+      position: 'absolute',
+      top: 16,
+      right: 16,
+      paddingHorizontal: 14,
+      paddingVertical: 8,
+      borderRadius: 16,
+      backgroundColor: 'rgba(255,255,255,0.15)',
+    },
+    photoViewerCloseText: { color: '#FFFFFF', fontSize: 14, fontWeight: '600' },
     name: { fontSize: 22, fontWeight: '700', textAlign: 'center', marginTop: 12, marginBottom: 2, color: colors.text },
     sectionTitle: { fontSize: 13, fontWeight: '600', color: colors.textSecondary, marginTop: 20, marginBottom: 6, marginLeft: 4, textTransform: 'uppercase' },
     sectionHeaderRow: {

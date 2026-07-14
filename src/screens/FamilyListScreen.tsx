@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -7,7 +7,9 @@ import {
   Pressable,
   TextInput,
   SafeAreaView,
+  ScrollView,
 } from 'react-native';
+import Svg, { Rect, Text as SvgText, Image as SvgImage } from 'react-native-svg';
 import type { TabScreenProps } from '../types/navigation';
 import { usePeople } from '../storage/PeopleContext';
 import { useTheme } from '../theme/ThemeContext';
@@ -17,7 +19,9 @@ import { formatYear } from '../utils/date';
 import { computeGenerations } from '../utils/treeLayout';
 import { useListSettings, ListTextSize } from '../storage/ListSettingsContext';
 import OptionPickerModal from '../components/OptionPickerModal';
-import { fullNameWithSuffix } from '../utils/personName';
+import { fullNameWithSuffix, lifespanLabel, birthplaceLabel } from '../utils/personName';
+import { appAlert } from '../components/AppAlert';
+import { exportImage } from '../utils/importExport';
 
 type Props = TabScreenProps<'FamilyList'>;
 
@@ -61,12 +65,135 @@ export default function FamilyListScreen({ navigation }: Props) {
   const { colors } = useTheme();
   const { listTextSize } = useListSettings();
   const styles = useMemo(() => makeStyles(colors, listTextSize), [colors, listTextSize]);
+  // On a rotated/landscape iPhone (or a wide tablet/Mac window) there's
+  // room to put the search/sort/filter controls in a side column instead of
+  // stacking them above the list, which would otherwise eat into the
+  // already-short vertical space. Measured via onLayout rather than
+  // useWindowDimensions() — see ForestScreen for why.
+  const [contentSize, setContentSize] = useState({ width: 0, height: 0 });
+  const isLandscape = contentSize.width > contentSize.height;
   const [query, setQuery] = useState('');
   const [lastNameFilter, setLastNameFilter] = useState(ALL_LAST_NAMES);
   const [generationFilter, setGenerationFilter] = useState<number | typeof ALL_GENERATIONS>(ALL_GENERATIONS);
   const [sortMode, setSortMode] = useState<SortMode>('firstName');
   const [lastNamePickerOpen, setLastNamePickerOpen] = useState(false);
   const byId = useMemo(() => new Map(people.map((p) => [p.id, p])), [people]);
+
+  // Sharing a person's summary card: an off-screen (positioned far outside
+  // the visible area, not display:none — the SVG still needs to actually
+  // render for toDataURL to capture it) card gets built for whichever
+  // person is being shared, then snapshotted to PNG a tick after it mounts.
+  const [sharePersonId, setSharePersonId] = useState<string | null>(null);
+  const shareSvgRef = useRef<Svg>(null);
+  const sharePerson = sharePersonId ? byId.get(sharePersonId) : undefined;
+  const shareCard = useMemo(() => {
+    if (!sharePerson) return null;
+    const width = 440;
+    const padding = 24;
+    const photos = sharePerson.photos ?? [];
+    const hasProfilePhoto = photos.length > 0;
+    const profileSize = 120;
+    const extraPhotos = photos.slice(1);
+    const thumbSize = 64;
+    const thumbGap = 10;
+    // Text centers under the profile picture when there is one, for a
+    // cohesive "profile card" look; falls back to the original left-aligned
+    // layout when there's no photo, so the common no-photo case is
+    // unchanged.
+    const textX = hasProfilePhoto ? width / 2 : padding;
+    const textAnchor: 'start' | 'middle' = hasProfilePhoto ? 'middle' : 'start';
+
+    const lines: { text: string; size: number; bold?: boolean; color: string }[] = [
+      { text: fullNameWithSuffix(sharePerson, byId), size: 22, bold: true, color: colors.text },
+      { text: lifespanLabel(sharePerson), size: 14, color: colors.textSecondary },
+    ];
+    const bp = birthplaceLabel(sharePerson);
+    if (bp) lines.push({ text: `Born in ${bp}`, size: 13, color: colors.textSecondary });
+    const father = sharePerson.fatherId ? byId.get(sharePerson.fatherId) : undefined;
+    const mother = sharePerson.motherId ? byId.get(sharePerson.motherId) : undefined;
+    if (father || mother) {
+      const parentNames = [father, mother]
+        .filter((p): p is Person => !!p)
+        .map((p) => fullNameWithSuffix(p, byId))
+        .join(' & ');
+      lines.push({ text: `Parents: ${parentNames}`, size: 13, color: colors.text });
+    }
+    const children = people.filter((p) => p.fatherId === sharePerson.id || p.motherId === sharePerson.id);
+    if (children.length > 0) {
+      lines.push({
+        text: `${children.length === 1 ? 'Child' : 'Children'}: ${children
+          .map((c) => fullNameWithSuffix(c, byId))
+          .join(', ')}`,
+        size: 13,
+        color: colors.text,
+      });
+    }
+    if (extraPhotos.length > 0) {
+      lines.push({ text: 'Additional Photos', size: 12, color: colors.textSecondary });
+    }
+
+    let y = padding;
+    const profileY = hasProfilePhoto ? y : undefined;
+    if (hasProfilePhoto) y += profileSize + 18;
+    y += 22;
+    const positioned = lines.map((line) => {
+      const placed = { ...line, x: textX, textAnchor, y };
+      y += line.size + 16;
+      return placed;
+    });
+
+    let thumbsY: number | undefined;
+    const columns = Math.max(1, Math.floor((width - padding * 2 + thumbGap) / (thumbSize + thumbGap)));
+    if (extraPhotos.length > 0) {
+      thumbsY = y - 8;
+      const rows = Math.ceil(extraPhotos.length / columns);
+      y = thumbsY + rows * thumbSize + (rows - 1) * thumbGap;
+    }
+
+    return {
+      width,
+      height: y + padding - 16,
+      lines: positioned,
+      profilePhoto: hasProfilePhoto
+        ? { uri: photos[0], x: (width - profileSize) / 2, y: profileY!, size: profileSize }
+        : undefined,
+      extraPhotos: extraPhotos.map((uri, i) => ({
+        uri,
+        x: padding + (i % columns) * (thumbSize + thumbGap),
+        y: thumbsY! + Math.floor(i / columns) * (thumbSize + thumbGap),
+        size: thumbSize,
+      })),
+    };
+  }, [sharePerson, byId, people, colors]);
+
+  function handleSharePerson(person: Person) {
+    setSharePersonId(person.id);
+  }
+
+  // Runs after the render where the off-screen card above has actually
+  // mounted with this person's content (setting state inside the press
+  // handler and reading `shareCard` there would still see the *previous*
+  // render's stale value) — a short extra delay past that gives the SVG a
+  // tick to attach its ref before it's captured.
+  useEffect(() => {
+    if (!sharePersonId || !shareCard || !sharePerson) return;
+    const timer = setTimeout(() => {
+      if (!shareSvgRef.current) {
+        setSharePersonId(null);
+        return;
+      }
+      shareSvgRef.current.toDataURL(
+        (base64: string) => {
+          exportImage(base64, sharePerson.firstName || 'person')
+            .catch((err) => appAlert('Share failed', err instanceof Error ? err.message : String(err)))
+            .finally(() => setSharePersonId(null));
+        },
+        { width: shareCard.width, height: shareCard.height }
+      );
+    }, 50);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sharePersonId, shareCard]);
 
   const lastNames = useMemo(() => {
     const unique = Array.from(new Set(people.map((p) => p.lastName).filter(Boolean)));
@@ -101,31 +228,26 @@ export default function FamilyListScreen({ navigation }: Props) {
     return result;
   }, [people, query, lastNameFilter, generationFilter, sortMode, generations]);
 
-  return (
-    <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <Text style={styles.title}>Family Tree</Text>
-        <Pressable
-          style={styles.addButton}
-          onPress={() => navigation.navigate('PersonForm', {})}
-        >
-          <Text style={styles.addButtonText}>+ Add</Text>
-        </Pressable>
-      </View>
+  // Sort and filter chips are always the same height, whether or not an
+  // option is selected — nothing here expands or reflows on tap. In
+  // landscape the label sits above its chips instead of inline with them
+  // (see *Stacked styles), since a side column is too narrow for both on
+  // one line.
+  const searchInput = (
+    <TextInput
+      style={[styles.search, isLandscape && styles.searchSidebar]}
+      placeholder="Search family members"
+      placeholderTextColor={colors.textSecondary}
+      value={query}
+      onChangeText={setQuery}
+      clearButtonMode="while-editing"
+    />
+  );
 
-      <TextInput
-        style={styles.search}
-        placeholder="Search family members"
-        placeholderTextColor={colors.textSecondary}
-        value={query}
-        onChangeText={setQuery}
-        clearButtonMode="while-editing"
-      />
-
-      {/* Sort and filter chips are always the same height, whether or not
-         an option is selected — nothing here expands or reflows on tap. */}
-      <View style={styles.sortRow}>
-        <Text style={styles.sortLabel}>Sort</Text>
+  const sortSection = (
+    <View style={[styles.sortRow, isLandscape && styles.sortRowStacked]}>
+      <Text style={styles.sortLabel}>Sort</Text>
+      <View style={styles.sortChipsWrap}>
         {SORT_OPTIONS.map((opt) => (
           <Pressable
             key={opt.value}
@@ -136,70 +258,175 @@ export default function FamilyListScreen({ navigation }: Props) {
           </Pressable>
         ))}
       </View>
+    </View>
+  );
 
-      {lastNames.length > 2 && (
-        <View style={styles.dropdownRow}>
-          <Text style={styles.sortLabel}>Last Name</Text>
-          <Pressable style={styles.dropdownButton} onPress={() => setLastNamePickerOpen(true)}>
-            <Text style={styles.dropdownButtonText} numberOfLines={1}>
-              {lastNameFilter}
-            </Text>
-            <Text style={styles.dropdownCaret}>▾</Text>
-          </Pressable>
-        </View>
-      )}
+  const lastNameSection = lastNames.length > 2 && (
+    <View style={[styles.dropdownRow, isLandscape && styles.dropdownRowStacked]}>
+      <Text style={styles.sortLabel}>Last Name</Text>
+      <Pressable
+        style={[styles.dropdownButton, isLandscape && styles.dropdownButtonFull]}
+        onPress={() => setLastNamePickerOpen(true)}
+      >
+        <Text style={styles.dropdownButtonText} numberOfLines={1}>
+          {lastNameFilter}
+        </Text>
+        <Text style={styles.dropdownCaret}>▾</Text>
+      </Pressable>
+    </View>
+  );
 
-      {(lastNames.length > 2 || maxGeneration > 0) && <View style={styles.separator} />}
+  const separatorSection = (lastNames.length > 2 || maxGeneration > 0) && (
+    <View style={[styles.separator, isLandscape && styles.separatorSidebar]} />
+  );
 
-      {maxGeneration > 0 && (
-        <View style={styles.chipWrapRow}>
-          {generationChips.map((item) => (
-            <Pressable
-              key={String(item)}
-              style={[styles.chip, generationFilter === item && styles.chipActive]}
-              onPress={() => setGenerationFilter(item)}
-            >
-              <Text style={[styles.chipText, generationFilter === item && styles.chipTextActive]}>
-                {item === ALL_GENERATIONS ? 'All Gens' : `Gen ${item}`}
+  const generationSection = maxGeneration > 0 && (
+    <View style={[styles.chipWrapRow, isLandscape && styles.chipWrapRowSidebar]}>
+      {generationChips.map((item) => (
+        <Pressable
+          key={String(item)}
+          style={[styles.chip, generationFilter === item && styles.chipActive]}
+          onPress={() => setGenerationFilter(item)}
+        >
+          <Text style={[styles.chipText, generationFilter === item && styles.chipTextActive]}>
+            {item === ALL_GENERATIONS ? 'All Gens' : `Gen ${item}`}
+          </Text>
+        </Pressable>
+      ))}
+    </View>
+  );
+
+  const listBody = loading ? (
+    <Text style={styles.empty}>Loading…</Text>
+  ) : filtered.length === 0 ? (
+    <View style={styles.emptyState}>
+      <Text style={styles.emptyTitle}>No family members yet</Text>
+      <Text style={styles.empty}>Tap "+ Add" to start your family tree.</Text>
+    </View>
+  ) : (
+    <FlatList
+      data={filtered}
+      keyExtractor={(item) => item.id}
+      contentContainerStyle={styles.list}
+      renderItem={({ item }) => (
+        <View style={styles.row}>
+          <Pressable
+            style={styles.rowMain}
+            onPress={() => navigation.navigate('PersonForm', { personId: item.id })}
+          >
+            <View style={styles.avatar}>
+              <Text style={styles.avatarText}>
+                {(item.firstName[0] ?? '?').toUpperCase()}
               </Text>
+            </View>
+            <View style={styles.rowText}>
+              <Text style={styles.rowName}>{fullNameWithSuffix(item, byId)}</Text>
+              <Text style={styles.rowSub}>
+                {item.birthDate ? `b. ${formatYear(item.birthDate)}` : 'Birth year unknown'}
+                {item.deathDate ? ` · d. ${formatYear(item.deathDate)}` : ''}
+              </Text>
+            </View>
+            <Text style={styles.chevron}>›</Text>
+          </Pressable>
+          <View style={styles.rowActions}>
+            <Pressable
+              style={styles.rowActionButton}
+              onPress={() => navigation.navigate('FamilyTree', { focusPersonId: item.id })}
+            >
+              <Text style={styles.rowActionIcon}>🌳</Text>
+              <Text style={styles.rowActionLabel}>Go To</Text>
             </Pressable>
-          ))}
+            <Pressable
+              style={styles.rowActionButton}
+              onPress={() => handleSharePerson(item)}
+              disabled={sharePersonId === item.id}
+            >
+              <Text style={styles.rowActionIcon}>{sharePersonId === item.id ? '…' : '📤'}</Text>
+              <Text style={styles.rowActionLabel}>Share</Text>
+            </Pressable>
+          </View>
         </View>
       )}
+    />
+  );
 
-      {loading ? (
-        <Text style={styles.empty}>Loading…</Text>
-      ) : filtered.length === 0 ? (
-        <View style={styles.emptyState}>
-          <Text style={styles.emptyTitle}>No family members yet</Text>
-          <Text style={styles.empty}>Tap "+ Add" to start your family tree.</Text>
+  return (
+    <SafeAreaView style={styles.safe} onLayout={(e) => setContentSize(e.nativeEvent.layout)}>
+      <View style={styles.header}>
+        <Text style={styles.title}>Your People</Text>
+        <Pressable
+          style={styles.addButton}
+          onPress={() => navigation.navigate('PersonForm', {})}
+        >
+          <Text style={styles.addButtonText}>+ Add</Text>
+        </Pressable>
+      </View>
+
+      {isLandscape ? (
+        <View style={styles.landscapeBody}>
+          <View style={styles.landscapeList}>{listBody}</View>
+          <ScrollView style={styles.landscapeFilters} contentContainerStyle={styles.landscapeFiltersContent}>
+            {searchInput}
+            {sortSection}
+            {lastNameSection}
+            {separatorSection}
+            {generationSection}
+          </ScrollView>
         </View>
       ) : (
-        <FlatList
-          data={filtered}
-          keyExtractor={(item) => item.id}
-          contentContainerStyle={styles.list}
-          renderItem={({ item }) => (
-            <Pressable
-              style={styles.row}
-              onPress={() => navigation.navigate('PersonForm', { personId: item.id })}
-            >
-              <View style={styles.avatar}>
-                <Text style={styles.avatarText}>
-                  {(item.firstName[0] ?? '?').toUpperCase()}
-                </Text>
-              </View>
-              <View style={styles.rowText}>
-                <Text style={styles.rowName}>{fullNameWithSuffix(item, byId)}</Text>
-                <Text style={styles.rowSub}>
-                  {item.birthDate ? `b. ${formatYear(item.birthDate)}` : 'Birth year unknown'}
-                  {item.deathDate ? ` · d. ${formatYear(item.deathDate)}` : ''}
-                </Text>
-              </View>
-              <Text style={styles.chevron}>›</Text>
-            </Pressable>
-          )}
-        />
+        <>
+          {searchInput}
+          {sortSection}
+          {lastNameSection}
+          {separatorSection}
+          {generationSection}
+          {listBody}
+        </>
+      )}
+
+      {/* Off-screen (not display:none — toDataURL needs it actually
+         rendered) share card for whichever person "Share" was tapped for,
+         snapshotted to PNG by the effect above. */}
+      {shareCard && (
+        <View style={styles.offscreen} pointerEvents="none">
+          <Svg ref={shareSvgRef} width={shareCard.width} height={shareCard.height}>
+            <Rect x={0} y={0} width={shareCard.width} height={shareCard.height} fill={colors.surface} />
+            {shareCard.profilePhoto && (
+              <SvgImage
+                x={shareCard.profilePhoto.x}
+                y={shareCard.profilePhoto.y}
+                width={shareCard.profilePhoto.size}
+                height={shareCard.profilePhoto.size}
+                href={shareCard.profilePhoto.uri}
+                preserveAspectRatio="xMidYMid slice"
+              />
+            )}
+            {shareCard.lines.map((line, i) => (
+              <SvgText
+                key={i}
+                x={line.x}
+                y={line.y}
+                fontSize={line.size}
+                fontWeight={line.bold ? 'bold' : 'normal'}
+                fill={line.color}
+                textAnchor={line.textAnchor}
+              >
+                {line.text}
+              </SvgText>
+            ))}
+            {shareCard.extraPhotos.map((photo, i) => (
+              <SvgImage
+                key={i}
+                x={photo.x}
+                y={photo.y}
+                width={photo.size}
+                height={photo.size}
+                href={photo.uri}
+                preserveAspectRatio="xMidYMid slice"
+              />
+            ))}
+          </Svg>
+        </View>
       )}
 
       <OptionPickerModal
@@ -253,6 +480,7 @@ function makeStyles(colors: ThemeColors, listTextSize: ListTextSize) {
       fontSize: 16,
       color: colors.text,
     },
+    searchSidebar: { marginHorizontal: 0, marginBottom: 12 },
     sortRow: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -260,6 +488,11 @@ function makeStyles(colors: ThemeColors, listTextSize: ListTextSize) {
       paddingBottom: 10,
       gap: 8,
     },
+    // In the landscape sidebar, the label sits above its chips (which wrap
+    // in their own row below) instead of inline — a side column isn't wide
+    // enough for both on one line.
+    sortRowStacked: { flexDirection: 'column', alignItems: 'flex-start', paddingHorizontal: 0, gap: 6 },
+    sortChipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
     sortLabel: { fontSize: 12, fontWeight: '600', color: colors.textSecondary, textTransform: 'uppercase' },
     dropdownRow: {
       flexDirection: 'row',
@@ -268,6 +501,7 @@ function makeStyles(colors: ThemeColors, listTextSize: ListTextSize) {
       paddingBottom: 10,
       gap: 8,
     },
+    dropdownRowStacked: { flexDirection: 'column', alignItems: 'flex-start', paddingHorizontal: 0, gap: 6 },
     dropdownButton: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -278,6 +512,7 @@ function makeStyles(colors: ThemeColors, listTextSize: ListTextSize) {
       backgroundColor: colors.surfaceAlt,
       gap: 6,
     },
+    dropdownButtonFull: { alignSelf: 'stretch' },
     dropdownButtonText: { fontSize: 13, fontWeight: '600', color: colors.text, flexShrink: 1 },
     dropdownCaret: { fontSize: 11, color: colors.textSecondary },
     separator: {
@@ -286,6 +521,7 @@ function makeStyles(colors: ThemeColors, listTextSize: ListTextSize) {
       marginHorizontal: 16,
       marginBottom: 10,
     },
+    separatorSidebar: { marginHorizontal: 0 },
     sortChip: {
       paddingHorizontal: 12,
       paddingVertical: 6,
@@ -299,6 +535,19 @@ function makeStyles(colors: ThemeColors, listTextSize: ListTextSize) {
       paddingBottom: 10,
       gap: 8,
     },
+    chipWrapRowSidebar: { paddingHorizontal: 0 },
+    // Filters move into this right-hand column only in landscape — the list
+    // (left, flex: 1) keeps the bulk of the space, and the sidebar scrolls
+    // independently in case a tall generation-chip list doesn't fit the
+    // short landscape height.
+    landscapeBody: { flex: 1, flexDirection: 'row' },
+    landscapeList: { flex: 1 },
+    landscapeFilters: {
+      width: 190,
+      borderLeftWidth: StyleSheet.hairlineWidth,
+      borderLeftColor: colors.border,
+    },
+    landscapeFiltersContent: { paddingHorizontal: 14, paddingTop: 10, paddingBottom: 24 },
     chip: {
       paddingHorizontal: 14,
       paddingVertical: 6,
@@ -316,6 +565,20 @@ function makeStyles(colors: ThemeColors, listTextSize: ListTextSize) {
       borderBottomWidth: StyleSheet.hairlineWidth,
       borderBottomColor: colors.border,
     },
+    rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center' },
+    rowActions: { flexDirection: 'row', gap: 6, marginLeft: 8 },
+    rowActionButton: {
+      minWidth: 46,
+      alignItems: 'center',
+      justifyContent: 'center',
+      paddingHorizontal: 8,
+      paddingVertical: 4,
+      borderRadius: 10,
+      backgroundColor: colors.surfaceAlt,
+    },
+    rowActionIcon: { fontSize: 14 },
+    rowActionLabel: { fontSize: 9, fontWeight: '600', color: colors.textSecondary, marginTop: 1 },
+    offscreen: { position: 'absolute', left: -9999, top: -9999 },
     avatar: {
       width: size.avatar,
       height: size.avatar,

@@ -2,7 +2,10 @@ import { Platform } from 'react-native';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Sharing from 'expo-sharing';
 import * as DocumentPicker from 'expo-document-picker';
+import * as MailComposer from 'expo-mail-composer';
 import { Person } from '../types/person';
+import { FamilyTree } from '../types/forest';
+import { ForestState } from '../storage/forestStore';
 import { makeId } from '../storage/peopleStore';
 import { peopleToCsv, csvToPeople } from './csv';
 
@@ -18,17 +21,20 @@ function exportFileName(format: ExportFormat) {
   return `genealogy-export-${stamp}.${format}`;
 }
 
+function downloadBlob(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
 async function shareOrDownload(content: string, filename: string, mimeType: string): Promise<void> {
   if (Platform.OS === 'web') {
-    const blob = new Blob([content], { type: mimeType });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadBlob(new Blob([content], { type: mimeType }), filename);
     return;
   }
 
@@ -64,15 +70,7 @@ export async function exportImage(base64Png: string, filenameHint = 'family-tree
   const filename = `${filenameHint}-${stamp}.png`;
 
   if (Platform.OS === 'web') {
-    const blob = base64ToBlob(base64Png, 'image/png');
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+    downloadBlob(base64ToBlob(base64Png, 'image/png'), filename);
     return;
   }
 
@@ -86,6 +84,111 @@ export async function exportImage(base64Png: string, filenameHint = 'family-tree
   } else {
     throw new Error(`Sharing is not available. File saved to ${fileUri}`);
   }
+}
+
+/** Composes one email with every given file already attached (native), so
+ *  sending several related exports to someone — an image plus a text
+ *  report, say — is one action instead of one share-sheet round-trip per
+ *  file. Falls back to sharing each file one at a time (still every file,
+ *  just more taps) when there's no mail account configured, and to
+ *  separate downloads on web, where there's no native mail composer at
+ *  all. */
+async function shareFiles(fileUris: string[], dialogTitle: string, subject: string, body: string): Promise<void> {
+  if (await MailComposer.isAvailableAsync()) {
+    await MailComposer.composeAsync({ subject, body, attachments: fileUris });
+    return;
+  }
+  if (await Sharing.isAvailableAsync()) {
+    for (const uri of fileUris) {
+      await Sharing.shareAsync(uri, { dialogTitle });
+    }
+  } else {
+    throw new Error(`Sharing is not available. Files saved to ${fileUris.join(', ')}`);
+  }
+}
+
+/** Shares (native) or downloads (web) a birthplace-globe snapshot together
+ *  with a plain-text report describing each shown person's birthplace and
+ *  where their children were born — expo-sharing can only hand off one
+ *  file per call, so unlike the single-file `exportImage`, this needs its
+ *  own multi-file path (see `shareFiles`). */
+export async function exportGlobeShare(base64Png: string, reportText: string, filenameHint = 'birthplaces'): Promise<void> {
+  const stamp = new Date().toISOString().slice(0, 10);
+  const imageFilename = `${filenameHint}-${stamp}.png`;
+  const reportFilename = `${filenameHint}-movement-${stamp}.txt`;
+
+  if (Platform.OS === 'web') {
+    downloadBlob(base64ToBlob(base64Png, 'image/png'), imageFilename);
+    downloadBlob(new Blob([reportText], { type: 'text/plain' }), reportFilename);
+    return;
+  }
+
+  const imageUri = FileSystem.cacheDirectory + imageFilename;
+  await FileSystem.writeAsStringAsync(imageUri, base64Png, { encoding: FileSystem.EncodingType.Base64 });
+  const reportUri = FileSystem.cacheDirectory + reportFilename;
+  await FileSystem.writeAsStringAsync(reportUri, reportText, { encoding: FileSystem.EncodingType.UTF8 });
+
+  await shareFiles(
+    [imageUri, reportUri],
+    'Share Birthplaces',
+    'Birthplaces',
+    'Attached: a snapshot of the birthplace globe, and a text report describing each person\'s birthplace and where their children were born.'
+  );
+}
+
+export interface FamilyPackageFiles {
+  peopleJson: string;
+  treePngBase64?: string;
+  globePngBase64?: string;
+  movementReport?: string;
+}
+
+/** Emails (native) or downloads (web) the full "send this to someone else"
+ *  bundle in one go: the JSON data export, a tree snapshot, a birthplaces
+ *  globe snapshot, and the movement report — whichever of the last three
+ *  the caller actually has (a tree with no resolvable birthplaces, for
+ *  instance, has no globe image or report to include). */
+export async function emailFamilyPackage(pkg: FamilyPackageFiles): Promise<void> {
+  const stamp = new Date().toISOString().slice(0, 10);
+
+  if (Platform.OS === 'web') {
+    downloadBlob(new Blob([pkg.peopleJson], { type: 'application/json' }), `genealogy-export-${stamp}.json`);
+    if (pkg.treePngBase64) downloadBlob(base64ToBlob(pkg.treePngBase64, 'image/png'), `family-tree-${stamp}.png`);
+    if (pkg.globePngBase64) downloadBlob(base64ToBlob(pkg.globePngBase64, 'image/png'), `birthplaces-${stamp}.png`);
+    if (pkg.movementReport) {
+      downloadBlob(new Blob([pkg.movementReport], { type: 'text/plain' }), `birthplaces-movement-${stamp}.txt`);
+    }
+    return;
+  }
+
+  const attachments: string[] = [];
+
+  const jsonUri = FileSystem.cacheDirectory + `genealogy-export-${stamp}.json`;
+  await FileSystem.writeAsStringAsync(jsonUri, pkg.peopleJson, { encoding: FileSystem.EncodingType.UTF8 });
+  attachments.push(jsonUri);
+
+  if (pkg.treePngBase64) {
+    const uri = FileSystem.cacheDirectory + `family-tree-${stamp}.png`;
+    await FileSystem.writeAsStringAsync(uri, pkg.treePngBase64, { encoding: FileSystem.EncodingType.Base64 });
+    attachments.push(uri);
+  }
+  if (pkg.globePngBase64) {
+    const uri = FileSystem.cacheDirectory + `birthplaces-${stamp}.png`;
+    await FileSystem.writeAsStringAsync(uri, pkg.globePngBase64, { encoding: FileSystem.EncodingType.Base64 });
+    attachments.push(uri);
+  }
+  if (pkg.movementReport) {
+    const uri = FileSystem.cacheDirectory + `birthplaces-movement-${stamp}.txt`;
+    await FileSystem.writeAsStringAsync(uri, pkg.movementReport, { encoding: FileSystem.EncodingType.UTF8 });
+    attachments.push(uri);
+  }
+
+  await shareFiles(
+    attachments,
+    'Share Family Tree',
+    'Family Tree',
+    `Attached: the family data (JSON, reopen with "Import from File")${pkg.treePngBase64 ? ', a family tree image' : ''}${pkg.globePngBase64 ? ', a birthplaces globe image' : ''}${pkg.movementReport ? ', and a movement report' : ''}.`
+  );
 }
 
 function isPerson(value: unknown): value is Person {
@@ -137,4 +240,60 @@ export async function pickPeopleFile(): Promise<PickedFile | null> {
   const isCsv = asset.name.toLowerCase().endsWith('.csv') || !!asset.mimeType?.includes('csv');
   const people = isCsv ? csvToPeople(raw) : parsePeopleJson(raw);
   return { name: asset.name, people };
+}
+
+function isFamilyTree(value: unknown): value is FamilyTree {
+  if (!value || typeof value !== 'object') return false;
+  const t = value as Record<string, unknown>;
+  return (
+    typeof t.id === 'string' &&
+    typeof t.name === 'string' &&
+    Array.isArray(t.people) &&
+    t.people.every(isPerson)
+  );
+}
+
+function parseForestBackup(raw: string): ForestState {
+  const data = JSON.parse(raw);
+  if (
+    !data ||
+    typeof data !== 'object' ||
+    !Array.isArray(data.trees) ||
+    !data.trees.every(isFamilyTree) ||
+    !Array.isArray(data.selectedTreeIds)
+  ) {
+    throw new Error('This file does not look like a Genealogy backup.');
+  }
+  return data as ForestState;
+}
+
+/** Backs up literally everything — every tree, every person in each, and
+ *  (since they're stored inline on the person record) every photo — to one
+ *  JSON file. The same shape this app persists to its own storage, so a
+ *  restore is a straight replace with no merging/remapping needed. */
+export async function exportForestBackup(state: ForestState): Promise<void> {
+  const stamp = new Date().toISOString().slice(0, 10);
+  const content = JSON.stringify(state, null, 2);
+  await shareOrDownload(content, `genealogy-backup-${stamp}.json`, MIME_TYPES.json);
+}
+
+export interface PickedForestBackup {
+  name: string;
+  state: ForestState;
+}
+
+/** Opens the file picker for a previously exported backup and returns its
+ *  parsed, validated contents, or null if the user canceled. */
+export async function pickForestBackup(): Promise<PickedForestBackup | null> {
+  const result = await DocumentPicker.getDocumentAsync({
+    type: [MIME_TYPES.json],
+    copyToCacheDirectory: true,
+  });
+  if (result.canceled || result.assets.length === 0) return null;
+
+  const asset = result.assets[0];
+  const response = await fetch(asset.uri);
+  const raw = await response.text();
+  const state = parseForestBackup(raw);
+  return { name: asset.name, state };
 }

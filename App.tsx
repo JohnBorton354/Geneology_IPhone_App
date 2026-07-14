@@ -33,9 +33,9 @@ const Tab = createBottomTabNavigator<TabParamList>();
 const WIDE_LAYOUT_MIN_WIDTH = 700;
 // A rotated phone is wide but still short; a real iPad/Mac window at that
 // width is tall too. Below this height, treat "wide" as "rotated phone" and
-// use a slim icon-only sidebar instead of the full labeled one, so it takes
-// up about the same footprint the bottom bar did in portrait and the
-// content (e.g. the tree) still gets most of the screen.
+// use a slim sidebar (small icon + label) instead of the full-size one, so
+// it takes up about the same footprint the bottom bar did in portrait and
+// the content (e.g. the tree) still gets most of the screen.
 const COMPACT_SIDEBAR_MAX_HEIGHT = 500;
 
 // `useWindowDimensions()` reports the real browser viewport on web, which is
@@ -58,8 +58,8 @@ const COMPACT_SIDEBAR_WIDTH = 56;
 // own fixed internal width regardless of tabBarStyle/tabBarItemStyle
 // overrides, so a rotated phone (wide enough to trigger the sidebar, but
 // short — not a real tablet/Mac window) gets this fully custom, genuinely
-// narrow icon rail instead, built directly from the same route/descriptor
-// data the built-in bar uses.
+// narrow sidebar instead, built directly from the same route/descriptor data
+// the built-in bar uses — icon plus a small label, same as the bottom bar.
 function CompactSidebarBar({ state, descriptors, navigation, colors }: BottomTabBarProps & { colors: ThemeColors }) {
   return (
     <View
@@ -85,14 +85,17 @@ function CompactSidebarBar({ state, descriptors, navigation, colors }: BottomTab
             style={{
               alignItems: 'center',
               justifyContent: 'center',
-              height: 48,
-              marginHorizontal: 6,
+              height: 56,
+              marginHorizontal: 4,
               marginBottom: 4,
               borderRadius: 10,
               backgroundColor: focused ? colors.surfaceAlt : 'transparent',
             }}
           >
             {options.tabBarIcon?.({ focused, color, size: 22 })}
+            <Text style={{ fontSize: 9, color, marginTop: 2 }} numberOfLines={1}>
+              {typeof options.tabBarLabel === 'string' ? options.tabBarLabel : route.name}
+            </Text>
           </Pressable>
         );
       })}
@@ -124,7 +127,7 @@ function Tabs() {
           backgroundColor: colors.surface,
           borderTopColor: colors.border,
           borderRightColor: colors.border,
-          ...(Platform.OS === 'web' && !isWide ? { height: 74, paddingTop: 6, paddingBottom: 20 } : null),
+          ...(Platform.OS === 'web' && !isWide ? { height: 82, paddingTop: 6, paddingBottom: 28 } : null),
         },
         tabBarPosition: isWide ? 'left' : 'bottom',
         tabBarVariant: isWide ? 'material' : 'uikit',
@@ -142,7 +145,7 @@ function Tabs() {
         name="FamilyList"
         component={FamilyListScreen}
         options={{
-          tabBarLabel: 'List',
+          tabBarLabel: 'People',
           tabBarIcon: ({ color }) => <Text style={{ fontSize: 20, color }}>👪</Text>,
         }}
       />
@@ -158,7 +161,7 @@ function Tabs() {
         name="Map"
         component={MapScreen}
         options={{
-          tabBarLabel: 'Map',
+          tabBarLabel: 'Globe',
           tabBarIcon: ({ color }) => <Text style={{ fontSize: 20, color }}>🌍</Text>,
         }}
       />

@@ -1,6 +1,7 @@
 import { Person } from '../types/person';
 import { GeoLabel } from './oceanLabels';
 import { CITIES } from './cityCentroids';
+import { US_TOWNS, US_TOWN_ALIASES } from './usTowns';
 
 export interface Coordinate {
   lat: number;
@@ -300,8 +301,13 @@ function resolveUsStateKey(raw?: string): string | undefined {
   return US_STATE_ABBREVIATIONS[key];
 }
 
-const CITIES_BY_NAME = new Map<string, typeof CITIES>();
-for (const city of CITIES) {
+// Non-US cities (hand-curated) + every US town/city with population >=
+// 10,000 (bulk-generated, see usTowns.ts) + a handful of manual aliases for
+// well-known places the bulk dataset's source names don't quite match.
+const ALL_CITIES = [...CITIES, ...US_TOWN_ALIASES, ...US_TOWNS];
+
+const CITIES_BY_NAME = new Map<string, typeof ALL_CITIES>();
+for (const city of ALL_CITIES) {
   const key = normalize(city.name);
   if (!CITIES_BY_NAME.has(key)) CITIES_BY_NAME.set(key, []);
   CITIES_BY_NAME.get(key)!.push(city);
@@ -399,12 +405,19 @@ export interface CityLabel extends GeoLabel {
    *  when the city is in one — used to gate the label on how much of the
    *  view that specific state currently occupies. */
   state?: string;
+  /** See CityEntry.popTier — carried through so MapScreen can require more
+   *  zoom for a small town's label than a state capital or major city's. */
+  popTier: 0 | 1 | 2;
 }
 
-/** City name + coordinate, for labeling the globe once zoomed in close. */
-export const CITY_LABEL_POINTS: CityLabel[] = CITIES.map((city) => ({
+/** City/town name + coordinate, for labeling the globe once zoomed in
+ *  close — MapScreen is responsible for only showing a small, non-
+ *  overlapping subset of these at any one time (~4,800 points total once
+ *  every US town is included, far too many to ever render at once). */
+export const CITY_LABEL_POINTS: CityLabel[] = ALL_CITIES.map((city) => ({
   name: city.name,
   lat: city.lat,
   lon: city.lon,
   state: city.state ? titleCase(city.state) : undefined,
+  popTier: city.popTier ?? 0,
 }));

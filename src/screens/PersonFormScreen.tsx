@@ -6,6 +6,7 @@ import {
   StyleSheet,
   ScrollView,
   Pressable,
+  Image,
   KeyboardAvoidingView,
   Platform,
 } from 'react-native';
@@ -20,6 +21,7 @@ import { COUNTRY_NAMES, US_STATE_NAMES } from '../data/geoCentroids';
 import { formatYear, yearOptions } from '../utils/date';
 import { fullNameWithSuffix } from '../utils/personName';
 import { appAlert } from '../components/AppAlert';
+import { pickPersonPhoto, MAX_PHOTOS_PER_PERSON } from '../utils/photos';
 
 type Props = RootStackScreenProps<'PersonForm'>;
 
@@ -64,6 +66,10 @@ export default function PersonFormScreen({ route, navigation }: Props) {
   const [birthCountry, setBirthCountry] = useState(existing?.birthCountry ?? '');
   const [deathDate, setDeathDate] = useState<string | undefined>(existing?.deathDate);
   const [notes, setNotes] = useState(existing?.notes ?? '');
+  // First entry is the designated profile picture — "set as profile" just
+  // moves a photo to the front rather than tracking a separate index/id,
+  // so there's nothing to keep in sync when a photo gets removed.
+  const [photos, setPhotos] = useState<string[]>(existing?.photos ?? []);
   const [fatherId, setFatherId] = useState(existing?.fatherId);
   const [motherId, setMotherId] = useState(existing?.motherId);
   const [spouseId, setSpouseId] = useState(existing?.spouseId);
@@ -131,6 +137,7 @@ export default function PersonFormScreen({ route, navigation }: Props) {
       fatherId,
       motherId,
       spouseId,
+      photos: photos.length ? photos : undefined,
     };
 
     if (existing) {
@@ -140,6 +147,25 @@ export default function PersonFormScreen({ route, navigation }: Props) {
       const created = await addPerson(payload, targetTreeId);
       navigation.replace('PersonDetail', { personId: created.id });
     }
+  }
+
+  async function handleAddPhoto() {
+    if (photos.length >= MAX_PHOTOS_PER_PERSON) return;
+    try {
+      const uri = await pickPersonPhoto();
+      if (uri) setPhotos((prev) => [...prev, uri]);
+    } catch (err) {
+      appAlert('Could not add photo', err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  function handleRemovePhoto(index: number) {
+    setPhotos((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  function handleSetProfilePhoto(index: number) {
+    if (index === 0) return;
+    setPhotos((prev) => [prev[index], ...prev.slice(0, index), ...prev.slice(index + 1)]);
   }
 
   function handleDelete() {
@@ -231,6 +257,47 @@ export default function PersonFormScreen({ route, navigation }: Props) {
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+        <View style={styles.photosSection}>
+          {photos[0] ? (
+            <Image source={{ uri: photos[0] }} style={styles.profilePhoto} />
+          ) : (
+            <View style={styles.profilePhotoPlaceholder}>
+              <Text style={styles.profilePhotoPlaceholderText}>{(firstName[0] ?? '?').toUpperCase()}</Text>
+            </View>
+          )}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.photoThumbRow}
+          >
+            {photos.map((uri, i) => (
+              <View key={i} style={styles.photoThumbWrap}>
+                <Pressable onPress={() => handleSetProfilePhoto(i)}>
+                  <Image source={{ uri }} style={[styles.photoThumb, i === 0 && styles.photoThumbProfile]} />
+                </Pressable>
+                {i === 0 && (
+                  <View style={styles.profileBadge}>
+                    <Text style={styles.profileBadgeText}>★</Text>
+                  </View>
+                )}
+                <Pressable style={styles.photoRemoveButton} onPress={() => handleRemovePhoto(i)} hitSlop={6}>
+                  <Text style={styles.photoRemoveButtonText}>×</Text>
+                </Pressable>
+              </View>
+            ))}
+            {photos.length < MAX_PHOTOS_PER_PERSON && (
+              <Pressable style={styles.addPhotoButton} onPress={handleAddPhoto}>
+                <Text style={styles.addPhotoButtonText}>{'+\nAdd'}</Text>
+              </Pressable>
+            )}
+          </ScrollView>
+          <Text style={styles.photosHint}>
+            {photos.length > 0
+              ? 'Tap a photo to make it the profile picture.'
+              : `Add up to ${MAX_PHOTOS_PER_PERSON} photos.`}
+          </Text>
+        </View>
+
         {!isEditing && activeTrees.length > 1 && (
           <PickerRow
             styles={styles}
@@ -495,6 +562,59 @@ function makeStyles(colors: ThemeColors) {
   return StyleSheet.create({
     container: { flex: 1, backgroundColor: colors.background },
     content: { padding: 16, paddingBottom: 48 },
+    photosSection: { alignItems: 'center', marginBottom: 20 },
+    profilePhoto: { width: 96, height: 96, borderRadius: 48, backgroundColor: colors.surfaceAlt, marginBottom: 12 },
+    profilePhotoPlaceholder: {
+      width: 96,
+      height: 96,
+      borderRadius: 48,
+      backgroundColor: colors.avatar,
+      alignItems: 'center',
+      justifyContent: 'center',
+      marginBottom: 12,
+    },
+    profilePhotoPlaceholderText: { fontSize: 36, fontWeight: '700', color: colors.primaryText },
+    photoThumbRow: { gap: 10, paddingHorizontal: 4 },
+    photoThumbWrap: { position: 'relative' },
+    photoThumb: { width: 56, height: 56, borderRadius: 10, backgroundColor: colors.surfaceAlt },
+    photoThumbProfile: { borderWidth: 2, borderColor: colors.primary },
+    profileBadge: {
+      position: 'absolute',
+      top: -4,
+      left: -4,
+      width: 18,
+      height: 18,
+      borderRadius: 9,
+      backgroundColor: colors.primary,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    profileBadgeText: { fontSize: 10, color: colors.primaryText },
+    photoRemoveButton: {
+      position: 'absolute',
+      top: -6,
+      right: -6,
+      width: 18,
+      height: 18,
+      borderRadius: 9,
+      backgroundColor: colors.danger,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    photoRemoveButtonText: { fontSize: 12, color: '#FFFFFF', fontWeight: '700', lineHeight: 14 },
+    addPhotoButton: {
+      width: 56,
+      height: 56,
+      borderRadius: 10,
+      borderWidth: 1,
+      borderStyle: 'dashed',
+      borderColor: colors.border,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.surface,
+    },
+    addPhotoButtonText: { fontSize: 10, color: colors.primary, fontWeight: '600', textAlign: 'center' },
+    photosHint: { fontSize: 12, color: colors.textSecondary, marginTop: 8, textAlign: 'center' },
     field: { marginBottom: 16 },
     row: { flexDirection: 'row', gap: 12 },
     rowField: { flex: 1 },

@@ -43,6 +43,17 @@ export interface FamilyConnector {
   trunkTopY: number;
   busY: number;
   children: { x: number; y: number }[];
+  /** Each recorded parent's own actual node-center position — 1 entry if
+   *  only one parent is on file, 2 if both are. Kept separate from
+   *  `trunkX` (their midpoint) so a branch can be drawn from *each*
+   *  parent's real position to the trunk, rather than just one trunk line
+   *  sprouting from wherever the midpoint happens to land — the two can be
+   *  far apart in the row (e.g. a divorced couple who each remarried and
+   *  now sit next to their new spouse instead of each other), and without
+   *  a branch reaching all the way to each one individually, the trunk
+   *  reads as connected to whichever node it happens to land near instead
+   *  of to both actual parents. */
+  parentPoints: { x: number; y: number }[];
 }
 
 /** A horizontal marker spanning a contiguous run of related nodes within a
@@ -59,11 +70,34 @@ export interface TreeBracket {
   x2: number;
 }
 
+/** Summary of one generation row — its vertical center and, from whoever in
+ *  it has a recorded birth date, the span of birth years and how many
+ *  people are on the row. Drives the age-range/count label shown alongside
+ *  the tree. */
+export interface GenerationLabel {
+  gen: number;
+  y: number;
+  count: number;
+  minYear?: number;
+  maxYear?: number;
+}
+
+/** The actual horizontal extent (not the full canvas width) that one
+ *  generation row's nodes occupy — used to trace a contour around the
+ *  tree's real silhouette instead of a generic rectangle. */
+export interface RowSpan {
+  y: number;
+  minX: number;
+  maxX: number;
+}
+
 export interface TreeLayout {
   nodes: TreeNode[];
   edges: TreeEdge[];
   connectors: FamilyConnector[];
   brackets: TreeBracket[];
+  generationLabels: GenerationLabel[];
+  rowSpans: RowSpan[];
   width: number;
   height: number;
   nodeWidth: number;
@@ -389,6 +423,7 @@ interface RawConnector {
   id: string;
   trunkX: number;
   trunkTopY: number;
+  parentPoints: { x: number; y: number }[];
   childTopY: number;
   children: { x: number; y: number }[];
   spanMinX: number;
@@ -398,6 +433,12 @@ interface RawConnector {
 function clampFraction(f: number): number {
   return Math.min(0.85, Math.max(0.2, f));
 }
+
+// How far below the parents' own row the trunk actually starts — leaves
+// room for a short branch from each parent's *own* position (not just the
+// midpoint between them) to merge into the trunk, so the connector still
+// visibly reaches both of them even when they're sitting far apart.
+const PARENT_BUS_DROP = 12;
 
 function computeFamilyConnectors(
   people: Person[],
@@ -420,11 +461,11 @@ function computeFamilyConnectors(
     const motherPos = motherId ? positions.get(motherId) : undefined;
     if (!fatherPos && !motherPos) continue;
 
-    const parentCenters = [fatherPos, motherPos]
+    const parentPoints = [fatherPos, motherPos]
       .filter((p): p is { x: number; y: number } => !!p)
       .map((p) => ({ x: p.x + nodeWidth / 2, y: p.y + nodeHeight }));
-    const trunkX = parentCenters.reduce((sum, c) => sum + c.x, 0) / parentCenters.length;
-    const trunkTopY = Math.max(...parentCenters.map((c) => c.y));
+    const trunkX = parentPoints.reduce((sum, c) => sum + c.x, 0) / parentPoints.length;
+    const trunkTopY = Math.max(...parentPoints.map((c) => c.y)) + PARENT_BUS_DROP;
 
     const children = kids
       .map((k) => positions.get(k.id))
@@ -433,11 +474,12 @@ function computeFamilyConnectors(
     if (children.length === 0) continue;
 
     const childTopY = Math.min(...children.map((c) => c.y));
-    const xs = [trunkX, ...children.map((c) => c.x)];
+    const xs = [trunkX, ...parentPoints.map((p) => p.x), ...children.map((c) => c.x)];
     raw.push({
       id: `fam-${key}`,
       trunkX,
       trunkTopY,
+      parentPoints,
       childTopY,
       children,
       spanMinX: Math.min(...xs),
@@ -480,7 +522,14 @@ function computeFamilyConnectors(
     const gap = c.childTopY - c.trunkTopY;
     const fraction = clampFraction(0.35 + lane * 0.18);
     const busY = c.trunkTopY + Math.max(8, gap * fraction);
-    return { id: c.id, trunkX: c.trunkX, trunkTopY: c.trunkTopY, busY, children: c.children };
+    return {
+      id: c.id,
+      trunkX: c.trunkX,
+      trunkTopY: c.trunkTopY,
+      parentPoints: c.parentPoints,
+      busY,
+      children: c.children,
+    };
   });
 }
 
@@ -535,12 +584,31 @@ export function buildTreeLayout(people: Person[], options: TreeLayoutOptions = {
   const padding = options.padding ?? PADDING;
 
   if (people.length === 0) {
-    return { nodes: [], edges: [], connectors: [], brackets: [], width: 0, height: 0, nodeWidth, nodeHeight };
+    return {
+      nodes: [],
+      edges: [],
+      connectors: [],
+      brackets: [],
+      generationLabels: [],
+      rowSpans: [],
+      width: 0,
+      height: 0,
+      nodeWidth,
+      nodeHeight,
+    };
   }
 
   const generation = computeGenerations(people);
   const byId = new Map(people.map((p) => [p.id, p]));
   const coParentMap = computeCoParentMap(people, byId);
+  // Everyone who is someone else's recorded parent — used below to find
+  // people who are both childless *and* parentless, who get pushed out to
+  // the edges of their row instead of interspersed with real families.
+  const parentIds = new Set<string>();
+  for (const p of people) {
+    if (p.fatherId) parentIds.add(p.fatherId);
+    if (p.motherId) parentIds.add(p.motherId);
+  }
 
   const rows = new Map<number, Person[]>();
   for (const p of people) {
@@ -563,6 +631,7 @@ export function buildTreeLayout(people: Person[], options: TreeLayoutOptions = {
   // their real children and lets older generations spread out to make room
   // for them, rather than the reverse.
   const rowOrderedByGen = new Map<number, Person[]>();
+  const rowY = new Map<number, number>();
   let maxWidth = 0;
 
   for (const gen of [...gensAscending].reverse()) {
@@ -591,13 +660,17 @@ export function buildTreeLayout(people: Person[], options: TreeLayoutOptions = {
       group.members.push(p);
     }
 
-    for (const g of groups) {
-      g.members.sort((a, b) => `${a.lastName}${a.firstName}`.localeCompare(`${b.lastName}${b.firstName}`));
-    }
-
     // Center x of a group's own children — generations are processed
     // bottom-up, so a group's children (if any were recorded) already have
-    // positions by the time the group's own row is laid out.
+    // positions by the time the group's own row is laid out. Uses the
+    // midpoint of the children's full span (leftmost to rightmost), not the
+    // population-weighted average of every individual child's x — a mean
+    // would pull a couple's position toward whichever of their kids happens
+    // to have more children of their own recorded (dragging the whole
+    // ancestor line toward whichever branch is better-documented instead of
+    // sitting centered over the full width their descendants actually
+    // occupy), which is exactly the "leans left/right instead of centered"
+    // drift this is meant to avoid.
     function childrenCenterX(g: { members: Person[] }): number | null {
       const memberIds = new Set(g.members.map((m) => m.id));
       const xs: number[] = [];
@@ -608,7 +681,28 @@ export function buildTreeLayout(people: Person[], options: TreeLayoutOptions = {
         const pos = positions.get(child.id);
         if (pos) xs.push(pos.x + nodeWidth / 2);
       }
-      return xs.length ? xs.reduce((sum, x) => sum + x, 0) / xs.length : null;
+      return xs.length ? (Math.min(...xs) + Math.max(...xs)) / 2 : null;
+    }
+
+    // Order each sibling group by where each sibling's *own* children (if
+    // any) already landed below, not alphabetically — a sibling whose kids
+    // ended up on the left sits on the left, one whose kids ended up on the
+    // right sits on the right, so that sibling's personal trunk down to
+    // their own family doesn't have to reach across a brother or sister's
+    // branch to get there. Childless siblings (no position to anchor on)
+    // fall back to alphabetical order, and sort after any siblings that do
+    // have an anchor so they don't land between two anchored siblings and
+    // force a detour around them. A sibling's spouse/co-parent (pulled in
+    // right beside them below) rides along with this same order for free.
+    for (const g of groups) {
+      g.members.sort((a, b) => {
+        const ax = childrenCenterX({ members: [a] });
+        const bx = childrenCenterX({ members: [b] });
+        if (ax !== null && bx !== null) return ax - bx;
+        if (ax !== null) return -1;
+        if (bx !== null) return 1;
+        return `${a.lastName}${a.firstName}`.localeCompare(`${b.lastName}${b.firstName}`);
+      });
     }
 
     groups.sort((a, b) => {
@@ -621,6 +715,25 @@ export function buildTreeLayout(people: Person[], options: TreeLayoutOptions = {
         `${b.members[0].lastName}${b.members[0].firstName}`
       );
     });
+
+    // A person with no recorded father, mother, *or* children has nothing
+    // to anchor their position to — they'd otherwise land wherever they
+    // happen to fall alphabetically, breaking up the visual flow of the
+    // real families around them. Pulled out and pushed to this row's own
+    // left/right edges instead (alternating sides), so the connected family
+    // structure stays contiguous through the middle of the row.
+    const mainGroups: typeof groups = [];
+    const strandedGroups: typeof groups = [];
+    for (const g of groups) {
+      const solo = g.members.length === 1 ? g.members[0] : undefined;
+      const isStranded = !!solo && !solo.fatherId && !solo.motherId && !parentIds.has(solo.id);
+      (isStranded ? strandedGroups : mainGroups).push(g);
+    }
+    const leftExtras: typeof groups = [];
+    const rightExtras: typeof groups = [];
+    strandedGroups.forEach((g, i) => (i % 2 === 0 ? leftExtras : rightExtras).push(g));
+    groups.length = 0;
+    groups.push(...leftExtras, ...mainGroups, ...rightExtras);
 
     // Group members (plus any spouse/co-parent pulled in adjacent to them)
     // into contiguous blocks, one per sibling group, in the
@@ -656,26 +769,77 @@ export function buildTreeLayout(people: Person[], options: TreeLayoutOptions = {
     // Place each block centered under its own children's span — not at a
     // bare sequential index — so a family's parents sit close over their
     // own kids instead of drifting away whenever other families share the
-    // row. A left-to-right sweep only pushes a block right of where the
-    // previous (already-placed) block ends, which is the minimum shove
+    // row. A first left-to-right sweep only pushes a block right of where
+    // the previous (already-placed) block ends, which is the minimum shove
     // needed to avoid overlap; blocks with no known children (the deepest
     // generation, or a childless record) fall back to sitting right after
     // whatever came before.
     let cursorEndX = padding - columnGap;
     const y = padding + gen * (nodeHeight + rowGap);
+    rowY.set(gen, y);
+    const idealStarts: number[] = [];
+    const forwardStarts: number[] = [];
+    const blockWidths: number[] = [];
     for (const block of blocks) {
       const n = block.members.length;
       const blockWidth = n * nodeWidth + Math.max(0, n - 1) * columnGap;
       const naturalStart = block.anchorX !== null ? block.anchorX - blockWidth / 2 : cursorEndX + columnGap;
       const start = Math.max(naturalStart, cursorEndX + columnGap, padding);
-      block.members.forEach((p, i) => {
-        positions.set(p.id, { x: start + i * (nodeWidth + columnGap), y });
-      });
+      idealStarts.push(naturalStart);
+      forwardStarts.push(start);
+      blockWidths.push(blockWidth);
       cursorEndX = start + blockWidth;
     }
 
     const rowWidth = cursorEndX + padding;
     maxWidth = Math.max(maxWidth, rowWidth);
+
+    // The forward sweep above only ever shoves a block rightward to dodge a
+    // wide neighbor, which can leave it sitting well right of its own
+    // children's center once that neighbor's overlap is behind it. A
+    // reverse sweep pulls each block back toward that ideal center as far
+    // as its neighbor to the right allows — but a single such pass only
+    // uses the *left* neighbor's original, still-inflated forward position
+    // as the floor, so a chain of three or more blocks that all got shoved
+    // right by one wide block early in the row only lets the last (rightmost)
+    // one snap back; the ones in the middle stay stuck against their
+    // not-yet-corrected neighbor even though there's clearly room once that
+    // neighbor also pulls back. Repeating the sweep, each time reading the
+    // *previous* sweep's positions instead of the original forward ones,
+    // lets that freed-up room propagate down the whole chain — it converges
+    // in at most one pass per block, and every intermediate state still
+    // respects the first pass's non-overlap/total-width guarantee (each
+    // sweep only ever pulls a block further left, never past its own ideal
+    // center or right of where it started).
+    // Bounded rather than run out to `blocks.length` passes — convergence
+    // in practice happens within a handful of sweeps, and capping it keeps
+    // a very wide row (many sibling groups sharing one generation, as a
+    // combined multi-tree view can produce) from costing O(n²) on every
+    // layout recompute.
+    const MAX_CENTERING_PASSES = 24;
+    let finalStarts = forwardStarts.slice();
+    for (let pass = 0; pass < Math.min(blocks.length, MAX_CENTERING_PASSES); pass++) {
+      const next = finalStarts.slice();
+      let rightFinalStart = Infinity;
+      let changed = false;
+      for (let i = blocks.length - 1; i >= 0; i--) {
+        const leftBound = i === 0 ? padding : finalStarts[i - 1] + blockWidths[i - 1] + columnGap;
+        let start = Math.max(idealStarts[i], leftBound);
+        if (rightFinalStart !== Infinity) start = Math.min(start, rightFinalStart - columnGap - blockWidths[i]);
+        start = Math.min(start, forwardStarts[i]);
+        if (Math.abs(start - next[i]) > 0.01) changed = true;
+        next[i] = start;
+        rightFinalStart = start;
+      }
+      finalStarts = next;
+      if (!changed) break;
+    }
+
+    blocks.forEach((block, i) => {
+      block.members.forEach((p, j) => {
+        positions.set(p.id, { x: finalStarts[i] + j * (nodeWidth + columnGap), y });
+      });
+    });
   }
 
   // Each row above was independently centered over its own children, which
@@ -761,7 +925,42 @@ export function buildTreeLayout(people: Person[], options: TreeLayoutOptions = {
   const brackets = computeBrackets(orderedRows, positions, byId, nodeWidth, nodeHeight);
   const connectors = computeFamilyConnectors(people, positions, nodeWidth, nodeHeight);
 
+  const generationLabels: GenerationLabel[] = gensAscending.map((gen) => {
+    const rowPeople = rows.get(gen) ?? [];
+    const years = rowPeople
+      .map((p) => parseIsoDate(p.birthDate)?.year)
+      .filter((y): y is number => y !== undefined);
+    return {
+      gen,
+      y: (rowY.get(gen) ?? padding) + nodeHeight / 2,
+      count: rowPeople.length,
+      minYear: years.length ? Math.min(...years) : undefined,
+      maxYear: years.length ? Math.max(...years) : undefined,
+    };
+  });
+
+  const rowSpans: RowSpan[] = gensAscending.map((gen) => {
+    const rowPeople = rows.get(gen) ?? [];
+    const xs = rowPeople.map((p) => positions.get(p.id)?.x).filter((x): x is number => x !== undefined);
+    return {
+      y: (rowY.get(gen) ?? padding) + nodeHeight / 2,
+      minX: xs.length ? Math.min(...xs) : padding,
+      maxX: xs.length ? Math.max(...xs) + nodeWidth : padding,
+    };
+  });
+
   const height = padding * 2 + gensAscending.length * nodeHeight + Math.max(0, gensAscending.length - 1) * rowGap;
 
-  return { nodes, edges, connectors, brackets, width: maxWidth, height, nodeWidth, nodeHeight };
+  return {
+    nodes,
+    edges,
+    connectors,
+    brackets,
+    generationLabels,
+    rowSpans,
+    width: maxWidth,
+    height,
+    nodeWidth,
+    nodeHeight,
+  };
 }

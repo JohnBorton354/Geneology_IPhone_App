@@ -46,11 +46,21 @@ export interface ProjectedLabel {
   y: number;
 }
 
-export function projectLabels(labels: GeoLabel[], rotation: Rotation, radius: number): ProjectedLabel[] {
-  const result: ProjectedLabel[] = [];
+/** Projects each label's lat/lon to screen x/y, dropping any not on the
+ *  visible hemisphere — generic so callers like CityLabel (which tacks on
+ *  `state`/`popTier` beyond the base name/lat/lon) get those extra fields
+ *  carried through onto the projected result instead of losing them. */
+export function projectLabels<T extends GeoLabel>(
+  labels: T[],
+  rotation: Rotation,
+  radius: number
+): (Omit<T, 'lat' | 'lon'> & { x: number; y: number })[] {
+  const result: (Omit<T, 'lat' | 'lon'> & { x: number; y: number })[] = [];
   for (const label of labels) {
     const p = project(label.lat, label.lon, rotation, radius);
-    if (p.visible) result.push({ name: label.name, x: p.x, y: p.y });
+    if (!p.visible) continue;
+    const { lat: _lat, lon: _lon, ...rest } = label;
+    result.push({ ...rest, x: p.x, y: p.y } as Omit<T, 'lat' | 'lon'> & { x: number; y: number });
   }
   return result;
 }
@@ -62,15 +72,42 @@ export function projectLabels(labels: GeoLabel[], rotation: Rotation, radius: nu
  *  projected label points nearly on top of each other — this greedily keeps
  *  the label closest to the globe's center (least foreshortened, so most
  *  "in view") out of each cluster and drops the rest rather than rendering
- *  illegible overlapping text. */
-export function dropOverlappingLabels(labels: ProjectedLabel[], minDistance: number): ProjectedLabel[] {
+ *  illegible overlapping text. Generic for the same reason as projectLabels
+ *  above. `reserved` (already-placed points from a *different*, higher-
+ *  priority label set — e.g. person pins) are treated as permanently
+ *  "kept" obstacles: candidates too close to one are dropped too, but
+ *  reserved points are never themselves returned. */
+export function dropOverlappingLabels<T extends { x: number; y: number }>(
+  labels: T[],
+  minDistance: number,
+  reserved: { x: number; y: number }[] = []
+): T[] {
   const sorted = [...labels].sort((a, b) => Math.hypot(a.x, a.y) - Math.hypot(b.x, b.y));
-  const kept: ProjectedLabel[] = [];
+  const kept: { x: number; y: number }[] = [...reserved];
+  const result: T[] = [];
   for (const label of sorted) {
     const collides = kept.some((k) => Math.hypot(k.x - label.x, k.y - label.y) < minDistance);
-    if (!collides) kept.push(label);
+    if (!collides) {
+      kept.push(label);
+      result.push(label);
+    }
   }
-  return kept;
+  return result;
+}
+
+/** Keeps only the projected points that actually land within the on-screen
+ *  viewport (plus a small margin) — orthographic projection's "visible"
+ *  flag only means "on the front-facing hemisphere," which at a high zoom
+ *  covers a screen-space area far bigger than the actual phone screen, so
+ *  without this a deep zoom still walks every off-screen point in that
+ *  hemisphere for nothing. */
+export function filterOnScreen<T extends { x: number; y: number }>(
+  points: T[],
+  halfWidth: number,
+  halfHeight: number,
+  margin = 40
+): T[] {
+  return points.filter((p) => Math.abs(p.x) <= halfWidth + margin && Math.abs(p.y) <= halfHeight + margin);
 }
 
 function shoelaceArea(points: { x: number; y: number }[]): number {

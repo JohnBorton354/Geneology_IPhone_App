@@ -11,7 +11,7 @@ export type RootStackParamList = {
 export type TabParamList = {
   Forest: undefined;
   FamilyList: undefined;
-  FamilyTree: undefined;
+  FamilyTree: { focusPersonId?: string } | undefined;
   Map: undefined;
   Share: undefined;
   Settings: undefined;

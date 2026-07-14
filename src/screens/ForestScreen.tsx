@@ -100,7 +100,7 @@ export default function ForestScreen({}: Props) {
   return (
     <SafeAreaView style={styles.safe} onLayout={(e) => setContentSize(e.nativeEvent.layout)}>
       <View style={styles.header}>
-        <Text style={styles.title}>Forest</Text>
+        <Text style={styles.title}>Your Forest</Text>
       </View>
       <Text style={styles.subtitle}>
         Keep separate family trees — one per side of the family, or per research project. Check a tree to include

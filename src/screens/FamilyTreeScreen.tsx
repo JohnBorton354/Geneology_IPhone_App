@@ -9,7 +9,18 @@ import {
   Pressable,
   GestureResponderEvent,
 } from 'react-native';
-import Svg, { Line, Rect, Path, Polygon, Circle, Text as SvgText } from 'react-native-svg';
+import Svg, {
+  Line,
+  Rect,
+  Path,
+  Circle,
+  Defs,
+  LinearGradient,
+  Stop,
+  ClipPath,
+  Image as SvgImage,
+  Text as SvgText,
+} from 'react-native-svg';
 import type { TabScreenProps } from '../types/navigation';
 import { usePeople } from '../storage/PeopleContext';
 import { useTheme } from '../theme/ThemeContext';
@@ -22,6 +33,8 @@ import { fullNameWithSuffix } from '../utils/personName';
 import { Gender, Person } from '../types/person';
 import AppModal from '../components/AppModal';
 import { useForest } from '../storage/ForestContext';
+import { appAlert } from '../components/AppAlert';
+import { exportImage } from '../utils/importExport';
 
 type Props = TabScreenProps<'FamilyTree'>;
 
@@ -54,6 +67,36 @@ function clamp(value: number, lo: number, hi: number) {
 const BRANCH_COLOR = '#8B5E3C';
 const BRANCH_OUTLINE_COLOR = '#5E3D22';
 const BUD_COLOR = '#C9A66B';
+// How much smaller a "bud" (parent) node's drawn body is than the slot a
+// leaf node fills — frees up room in the sliver of gap next to a spouse's
+// node where the heart symbol sits, and reads as a more deliberate, less
+// bulky shape generally.
+const BUD_SHRINK = 0.76;
+// A photo node's square image is drawn narrower than the node's full slot
+// width, same reasoning as BUD_SHRINK above — it still sits right next to a
+// spouse's node with only a sliver of gap for the heart symbol.
+const PHOTO_NODE_SCALE = 0.86;
+// How far out (in layout units, before scale) the soft canopy outline sits
+// past the tree's own bounding box — enough clearance that it encloses
+// every node instead of skimming their outer edges.
+const CANOPY_OUTLINE_PAD = 28;
+// Width (export px, not further scaled) of the generation count/year-range
+// gutter painted over the left edge of the canvas only while capturing a
+// share image — matches the interactive gutter column's own width for
+// visual consistency between the live view and the shared picture.
+const SHARE_GUTTER_WIDTH = 58;
+// Layout-unit-to-pixel scale used only for the exported share image — fixed
+// regardless of whatever zoom level the interactive view happens to be at,
+// both so the image is reliably crisp (COMPACT_NODE_WIDTH is a small 46
+// layout units — at 1x that's a tiny, blurry-when-upscaled image) and so
+// its size is tied to the tree's own dimensions rather than the screen's.
+const EXPORT_SCALE = 3;
+// Extra breathing room (layout units) kept between the bottom of the
+// tree's lowest generation row and the top of the decorative trunk below
+// it — without this the trunk (whose height is a fraction of the whole
+// tree's height, and can exceed the layout's own bottom padding) reads as
+// growing up into the bottom row instead of clearly beneath the tree.
+const TRUNK_EXTRA_GAP = 18;
 const LEAF_COLORS = ['#6B9B4F', '#7FAE5E', '#5E8C46', '#8AB86A'];
 const HEART_COLOR = '#C4436B';
 const COPARENT_COLOR = '#B08050';
@@ -151,38 +194,118 @@ function tintForGender(base: string, gender: Gender): string {
   return `#${[out.r, out.g, out.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
 }
 
-/** Points for a filled quadrilateral from (x1,y1) to (x2,y2) that's `w1`
- *  wide at the start and `w2` wide at the end — a branch tapering into a
- *  twig, rendered as a real fillable shape instead of a plain stroked line. */
-function taperedBranch(x1: number, y1: number, x2: number, y2: number, w1: number, w2: number): string {
+/** Outline for a filled shape from (x1,y1) to (x2,y2) that's `w1` wide at
+ *  the start and `w2` wide at the end — a branch tapering into a twig. Both
+ *  long edges bow sideways by `bow` (a fraction of the branch's length,
+ *  positive or negative) so it reads as a real, slightly crooked length of
+ *  wood rather than a ruler-straight flowchart connector. */
+function taperedBranchPath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  w1: number,
+  w2: number,
+  bow: number = 0
+): string {
   const dx = x2 - x1;
   const dy = y2 - y1;
   const len = Math.hypot(dx, dy) || 1;
   const nx = -dy / len;
   const ny = dx / len;
+  const bowX = nx * bow * len;
+  const bowY = ny * bow * len;
+  const midX = (x1 + x2) / 2 + bowX;
+  const midY = (y1 + y2) / 2 + bowY;
+  const midW = (w1 + w2) / 2;
   const p1a = { x: x1 + (nx * w1) / 2, y: y1 + (ny * w1) / 2 };
   const p1b = { x: x1 - (nx * w1) / 2, y: y1 - (ny * w1) / 2 };
   const p2a = { x: x2 + (nx * w2) / 2, y: y2 + (ny * w2) / 2 };
   const p2b = { x: x2 - (nx * w2) / 2, y: y2 - (ny * w2) / 2 };
-  return `${p1a.x},${p1a.y} ${p2a.x},${p2a.y} ${p2b.x},${p2b.y} ${p1b.x},${p1b.y}`;
+  const midA = { x: midX + (nx * midW) / 2, y: midY + (ny * midW) / 2 };
+  const midB = { x: midX - (nx * midW) / 2, y: midY - (ny * midW) / 2 };
+  return [
+    `M ${p1a.x} ${p1a.y}`,
+    `Q ${midA.x} ${midA.y}, ${p2a.x} ${p2a.y}`,
+    `L ${p2b.x} ${p2b.y}`,
+    `Q ${midB.x} ${midB.y}, ${p1b.x} ${p1b.y}`,
+    'Z',
+  ].join(' ');
+}
+
+/** A deterministic small "how crooked" value in [-1, 1] for a branch —
+ *  varied per connector (via its id) so not every branch in the tree bows
+ *  the same way. */
+function bowFor(id: string): number {
+  return ((hashId(id) % 11) - 5) / 5;
 }
 
 /** Outline for a leaf-shaped node — a short point at top and bottom, but
  *  wide across most of its height so name/year text has real room instead
- *  of being squeezed by an overly pointed almond shape. */
-function leafPath(x: number, y: number, w: number, h: number): string {
+ *  of being squeezed by an overly pointed almond shape. `lean` (roughly
+ *  -1..1) nudges the two lobes asymmetrically so leaves in the same tree
+ *  don't all read as identical stamped clones. */
+function leafPath(x: number, y: number, w: number, h: number, lean: number = 0): string {
   const cx = x + w / 2;
   const topY = y + h * 0.04;
   const botY = y + h * 0.98;
   const midY1 = y + h * 0.2;
   const midY2 = y + h * 0.82;
   const halfW = w * 0.49;
+  const skew = lean * w * 0.05;
   return [
     `M ${cx} ${topY}`,
-    `C ${cx + halfW} ${midY1}, ${cx + halfW} ${midY2}, ${cx} ${botY}`,
-    `C ${cx - halfW} ${midY2}, ${cx - halfW} ${midY1}, ${cx} ${topY}`,
+    `C ${cx + halfW + skew} ${midY1}, ${cx + halfW - skew} ${midY2}, ${cx} ${botY}`,
+    `C ${cx - halfW - skew} ${midY2}, ${cx - halfW + skew} ${midY1}, ${cx} ${topY}`,
     'Z',
   ].join(' ');
+}
+
+/** A few short vein strokes branching off a leaf's center rib, as one
+ *  multi-segment path so a single stroked <Path> draws all of them. */
+function leafVeinsPath(x: number, y: number, w: number, h: number): string {
+  const cx = x + w / 2;
+  const segments: string[] = [];
+  for (const f of [0.32, 0.5, 0.68]) {
+    const vy = y + h * f;
+    const spread = w * 0.34 * (1 - Math.abs(f - 0.5));
+    segments.push(`M ${cx} ${vy} L ${cx - spread} ${vy - h * 0.1}`);
+    segments.push(`M ${cx} ${vy} L ${cx + spread} ${vy - h * 0.1}`);
+  }
+  return segments.join(' ');
+}
+
+/** A rounded rectangle whose corners round by `rFrac` of its shorter side
+ *  and whose four edges bow outward by `bulgeFrac` of its shorter side —
+ *  reused both for the small "bud" node body (a plump, organic shape
+ *  instead of a flat UI chip) and, at very different fractions, for the
+ *  soft canopy-shaped outline drawn around the whole tree. */
+function organicRectPath(x: number, y: number, w: number, h: number, rFrac: number, bulgeFrac: number): string {
+  const r = Math.min(w, h) * rFrac;
+  const bulge = Math.min(w, h) * bulgeFrac;
+  const cx = x + w / 2;
+  const cy = y + h / 2;
+  return [
+    `M ${x + r} ${y}`,
+    `Q ${cx} ${y - bulge}, ${x + w - r} ${y}`,
+    `Q ${x + w} ${y}, ${x + w} ${y + r}`,
+    `Q ${x + w + bulge} ${cy}, ${x + w} ${y + h - r}`,
+    `Q ${x + w} ${y + h}, ${x + w - r} ${y + h}`,
+    `Q ${cx} ${y + h + bulge}, ${x + r} ${y + h}`,
+    `Q ${x} ${y + h}, ${x} ${y + h - r}`,
+    `Q ${x - bulge} ${cy}, ${x} ${y + r}`,
+    `Q ${x} ${y}, ${x + r} ${y}`,
+    'Z',
+  ].join(' ');
+}
+
+/** Outline for a "bud" node (someone with recorded children) — a plump body
+ *  instead of a flat rounded rectangle, but only just barely barrel-sided:
+ *  bud nodes sit right next to their spouse's node with only a sliver of
+ *  gap for the heart symbol between them, so any more outward bulge than
+ *  this starts covering it back up. */
+function budPath(x: number, y: number, w: number, h: number): string {
+  return organicRectPath(x, y, w, h, 0.3, 0.015);
 }
 
 /** A small heart centered at (cx,cy) — the spousal symbol. */
@@ -195,12 +318,49 @@ function heartPath(cx: number, cy: number, size: number): string {
   ].join(' ');
 }
 
-export default function FamilyTreeScreen({ navigation }: Props) {
+/** A gently undulating horizontal line — the decorative "ground" the whole
+ *  tree structure rests on, purely atmospheric (not tied to any specific
+ *  relationship) so it can be drawn without implying a connection between
+ *  unrelated lineages that happen to share the bottom row. */
+function groundLinePath(xOffset: number, width: number, y: number): string {
+  const bumps = Math.max(3, Math.round(width / 180));
+  const step = width / bumps;
+  let d = `M ${xOffset} ${y}`;
+  for (let i = 0; i < bumps; i++) {
+    const cx = xOffset + i * step + step / 2;
+    const nextX = xOffset + (i + 1) * step;
+    d += ` Q ${cx} ${y - 7}, ${nextX} ${y}`;
+  }
+  return d;
+}
+
+/** "1920–1938", or just "1920" when everyone in the generation shares a
+ *  birth year, or null when nobody in it has a recorded birth date at all. */
+// A single year as one line, or (since the narrow gutter column rarely has
+// room for both years of a range side by side at a legible font size) the
+// start and end years as two separate lines rather than one truncated
+// "1920–1938" string.
+function yearRangeLines(minYear?: number, maxYear?: number): string[] {
+  if (minYear === undefined || maxYear === undefined) return [];
+  return minYear === maxYear ? [`${minYear}`] : [`${minYear}`, `${maxYear}`];
+}
+
+/** Lightens a hex color toward white by `amount` (0..1) in HSL space, used
+ *  for the subtle highlight stripe down a trunk piece that fakes a bit of
+ *  round, cylindrical shading. */
+function lighten(hex: string, amount: number): string {
+  const rgb = hexToRgb(hex);
+  const hsl = rgbToHsl(rgb.r, rgb.g, rgb.b);
+  const out = hslToRgb(hsl.h, hsl.s, Math.min(1, hsl.l + amount));
+  return `#${[out.r, out.g, out.b].map((v) => v.toString(16).padStart(2, '0')).join('')}`;
+}
+
+export default function FamilyTreeScreen({ navigation, route }: Props) {
   const { loading } = usePeople();
   const { trees, selectedTreeIds } = useForest();
   const { colors, themeName } = useTheme();
   const isDarkMode = themeName === 'dark';
-  const { nameStyle } = useTreeSettings();
+  const { nameStyle, showTreePhotos } = useTreeSettings();
   const styles = useMemo(() => makeStyles(colors, isDarkMode), [colors, isDarkMode]);
 
   const selectedTrees = useMemo(
@@ -300,6 +460,11 @@ export default function FamilyTreeScreen({ navigation }: Props) {
       }),
     [displayedPeople]
   );
+  // Trunk sizing lives here (rather than inside the trunk's own render
+  // block) so the export capture size below can reserve the same amount
+  // of extra bottom room the trunk actually needs.
+  const trunkHeightLayout = clamp(layout.height * 0.1, 50, 160);
+  const treeBottomClearance = Math.max(0, trunkHeightLayout - COMPACT_PADDING) + TRUNK_EXTRA_GAP;
   // Who has a child on file — everyone else is a "leaf" at the end of a
   // branch and gets the leaf-shaped node instead of the bud shape.
   const parentIds = useMemo(() => {
@@ -320,6 +485,69 @@ export default function FamilyTreeScreen({ navigation }: Props) {
   const [infoPersonId, setInfoPersonId] = useState<string | null>(null);
 
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
+  const svgRef = useRef<Svg>(null);
+  const [sharingImage, setSharingImage] = useState(false);
+  // While true, the tree is temporarily shown at a fixed "export view" —
+  // scaled up for a crisp image and panned/zoomed to fit the tree's own
+  // outline exactly, regardless of whatever the user currently has panned
+  // or zoomed to — with a count/year-range gutter painted over the left
+  // edge on top of everything else. Never true outside the moment of
+  // capture; the interactive view is restored right after.
+  const [isExportingTree, setIsExportingTree] = useState(false);
+  const preExportViewRef = useRef<{ scale: number; translate: { x: number; y: number } } | null>(null);
+
+  function handleShareTreeImage() {
+    if (!svgRef.current) return;
+    setSharingImage(true);
+    preExportViewRef.current = { scale: scaleRef.current, translate: { ...translateRef.current } };
+    const exportTranslate = {
+      x: SHARE_GUTTER_WIDTH + CANOPY_OUTLINE_PAD * EXPORT_SCALE,
+      y: CANOPY_OUTLINE_PAD * EXPORT_SCALE,
+    };
+    scaleRef.current = EXPORT_SCALE;
+    translateRef.current = exportTranslate;
+    setScale(EXPORT_SCALE);
+    setTranslate(exportTranslate);
+    setIsExportingTree(true);
+  }
+
+  // Fires once the export view above has actually rendered into the Svg —
+  // capturing inside handleShareTreeImage itself would still see last
+  // render's (interactive-view) content, since the state updates there
+  // haven't reached the DOM yet at that point.
+  useEffect(() => {
+    if (!isExportingTree) return;
+    const timer = setTimeout(async () => {
+      try {
+        if (svgRef.current) {
+          const captureWidth = SHARE_GUTTER_WIDTH + (layout.width + CANOPY_OUTLINE_PAD * 2) * EXPORT_SCALE;
+          const captureHeight = (layout.height + treeBottomClearance + CANOPY_OUTLINE_PAD * 2) * EXPORT_SCALE;
+          const base64: string = await new Promise((resolve) => {
+            svgRef.current!.toDataURL((b64: string) => resolve(b64), {
+              width: captureWidth,
+              height: captureHeight,
+            });
+          });
+          await exportImage(base64, 'family-tree');
+        }
+      } catch (err) {
+        appAlert('Share failed', err instanceof Error ? err.message : String(err));
+      } finally {
+        const prev = preExportViewRef.current;
+        if (prev) {
+          scaleRef.current = prev.scale;
+          translateRef.current = prev.translate;
+          setScale(prev.scale);
+          setTranslate(prev.translate);
+          preExportViewRef.current = null;
+        }
+        setSharingImage(false);
+        setIsExportingTree(false);
+      }
+    }, 60);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isExportingTree]);
   // How far the user can zoom out is capped at a fixed 0.4 by default, but
   // a big enough tree needs to shrink well past that just to fit the
   // screen at all — if the fixed floor is above what fitting the tree
@@ -351,16 +579,59 @@ export default function FamilyTreeScreen({ navigation }: Props) {
   const navigateRef = useRef(navigation.navigate);
   navigateRef.current = navigation.navigate;
 
+  // Arriving here from the People tab's "View Tree" button, which navigates
+  // with a plain (never tree-prefixed) person id — resolved through
+  // `sourceOf` in the combined-trees case, where this screen's own working
+  // ids are prefixed instead. Re-fires whenever a new person is requested
+  // (e.g. tapping "View Tree" on someone else without leaving the tab).
+  useEffect(() => {
+    const targetId = route.params?.focusPersonId;
+    if (!targetId) return;
+    hasInteractedRef.current = false;
+    if (!isCombined) {
+      setFocusedPersonId(targetId);
+      return;
+    }
+    for (const [combinedId, src] of sourceOf) {
+      if (src.realId === targetId) {
+        setFocusedPersonId(combinedId);
+        break;
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route.params?.focusPersonId]);
+
   const nodeRects = useMemo(
     () =>
-      layout.nodes.map((n) => ({
-        id: n.person.id,
-        x: translate.x + n.x * scale,
-        y: translate.y + n.y * scale,
-        w: layout.nodeWidth * scale,
-        h: layout.nodeHeight * scale,
-      })),
-    [layout, translate, scale]
+      layout.nodes.map((n) => {
+        // Matches the render below: a photo node is a square image (not
+        // the full node slot) with a text label underneath, not the
+        // leaf/bud shape's own box — without this, tapping the (very real,
+        // visible) label text under a photo wouldn't register at all.
+        const hasPhoto = showTreePhotos && !!n.person.photos?.[0];
+        const baseW = layout.nodeWidth * scale;
+        const baseH = layout.nodeHeight * scale;
+        if (hasPhoto) {
+          const photoSize = baseW * PHOTO_NODE_SCALE;
+          const nameSize = clamp(8 * scale, 6, 20);
+          const subSize = clamp(6 * scale, 5, 15);
+          return {
+            id: n.person.id,
+            x: translate.x + n.x * scale + (baseW - photoSize) / 2,
+            y: translate.y + n.y * scale,
+            w: photoSize,
+            h: photoSize + nameSize + subSize + 10,
+          };
+        }
+        return {
+          id: n.person.id,
+          x: translate.x + n.x * scale,
+          y: translate.y + n.y * scale,
+          w: baseW,
+          h: baseH,
+        };
+      }),
+    [layout, translate, scale, showTreePhotos]
   );
   nodeRectsRef.current = nodeRects;
 
@@ -604,12 +875,21 @@ export default function FamilyTreeScreen({ navigation }: Props) {
 
   const nameFontSize = clamp(8 * scale, 6, 20);
   const subFontSize = clamp(6 * scale, 5, 15);
+  const genCountFontSize = clamp(11 * scale, 8, 15);
+  const genRangeFontSize = clamp(9 * scale, 7, 12);
+  // Photo nodes drop the leaf/bud shape entirely, so their name/year label
+  // sits directly on the canvas background instead of a light wood/leaf
+  // tint — NODE_TEXT_COLOR (near-black) would nearly disappear against a
+  // dark-mode background, so these labels use the same wheat-on-dark
+  // treatment as the rest of the screen's themed text instead.
+  const photoLabelFill = isDarkMode ? WHEAT_COLOR : NODE_TEXT_COLOR;
+  const photoLabelFillSecondary = isDarkMode ? `${WHEAT_COLOR}CC` : NODE_TEXT_COLOR_SECONDARY;
 
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.header}>
-        <View style={styles.titleRow}>
-          <Text style={styles.title}>Family Tree</Text>
+        <Text style={styles.title}>Your Family Tree</Text>
+        <View style={styles.titleActions}>
           {focusedPersonId && (
             <Pressable
               style={styles.showAllButton}
@@ -621,6 +901,10 @@ export default function FamilyTreeScreen({ navigation }: Props) {
               <Text style={styles.showAllButtonText}>Show All</Text>
             </Pressable>
           )}
+          <Pressable style={styles.shareIconButton} onPress={handleShareTreeImage} disabled={sharingImage}>
+            <Text style={styles.shareIconText}>{sharingImage ? '…' : '📤'}</Text>
+            <Text style={styles.shareIconLabel}>Share</Text>
+          </Pressable>
         </View>
         <View style={styles.legend}>
           <LegendItem color={BRANCH_COLOR} label="Branch" colors={colors} />
@@ -635,39 +919,220 @@ export default function FamilyTreeScreen({ navigation }: Props) {
         </View>
       </View>
 
-      <View
-        style={styles.canvasWrap}
-        onLayout={(e) => setContainerSize(e.nativeEvent.layout)}
-      >
+      <View style={styles.canvasRow}>
+        <View style={styles.genGutter}>
+          {layout.generationLabels.map((g) => {
+            const rangeLines = yearRangeLines(g.minYear, g.maxYear);
+            return (
+              <View key={g.gen} style={[styles.genLabelRow, { top: translate.y + g.y * scale - 23 }]}>
+                <Text style={[styles.genLabelCount, { fontSize: genCountFontSize }]} numberOfLines={1}>
+                  {g.count}
+                </Text>
+                {rangeLines.map((line, i) => (
+                  <Text key={i} style={[styles.genLabelRange, { fontSize: genRangeFontSize }]} numberOfLines={1}>
+                    {line}
+                  </Text>
+                ))}
+              </View>
+            );
+          })}
+        </View>
         <View
-          ref={containerRef}
-          style={{ width: containerSize.width, height: containerSize.height, overflow: 'hidden' }}
-          {...panResponder.panHandlers}
+          style={styles.canvasWrap}
+          onLayout={(e) => setContainerSize(e.nativeEvent.layout)}
         >
-          <Svg width={containerSize.width} height={containerSize.height}>
+          <View
+            ref={containerRef}
+            style={{ width: containerSize.width, height: containerSize.height, overflow: 'hidden' }}
+            {...panResponder.panHandlers}
+          >
+            <Svg
+              ref={svgRef}
+              width={
+                isExportingTree
+                  ? SHARE_GUTTER_WIDTH + (layout.width + CANOPY_OUTLINE_PAD * 2) * EXPORT_SCALE
+                  : containerSize.width
+              }
+              height={
+                isExportingTree
+                  ? (layout.height + treeBottomClearance + CANOPY_OUTLINE_PAD * 2) * EXPORT_SCALE
+                  : containerSize.height
+              }
+            >
+            <Defs>
+              <LinearGradient id="canopyWash" x1="0" y1="0" x2="0" y2="1">
+                <Stop offset="0" stopColor={BRANCH_COLOR} stopOpacity={isDarkMode ? 0.05 : 0.07} />
+                <Stop offset="1" stopColor={LEAF_COLORS[1]} stopOpacity={isDarkMode ? 0.09 : 0.13} />
+              </LinearGradient>
+            </Defs>
+            {/* A soft bark-to-foliage wash, a loose canopy-shaped outline
+               around the whole tree, an undulating ground line, and a single
+               decorative trunk planted at the bottom — all purely
+               atmospheric scenery (not tied to any one relationship) so the
+               whole graph reads as one tree growing in a scene, not a
+               flowchart floating on blank space. */}
+            <Rect
+              x={translate.x}
+              y={translate.y}
+              width={layout.width * scale}
+              height={layout.height * scale}
+              fill="url(#canopyWash)"
+            />
+            <Path
+              d={organicRectPath(
+                translate.x - CANOPY_OUTLINE_PAD * scale,
+                translate.y - CANOPY_OUTLINE_PAD * scale,
+                (layout.width + CANOPY_OUTLINE_PAD * 2) * scale,
+                (layout.height + CANOPY_OUTLINE_PAD * 2) * scale,
+                0.05,
+                0.018
+              )}
+              fill="none"
+              stroke={LEAF_COLORS[2]}
+              strokeWidth={clamp(2 * scale, 1, 3)}
+              opacity={0.3}
+            />
+            <Path
+              d={groundLinePath(
+                translate.x,
+                layout.width * scale,
+                translate.y + (layout.height + treeBottomClearance) * scale - 4 * scale
+              )}
+              stroke={LEAF_COLORS[2]}
+              strokeWidth={clamp(2 * scale, 1, 3)}
+              strokeLinecap="round"
+              fill="none"
+              opacity={0.35}
+            />
+            {(() => {
+              // A single trunk, centered under the tree's own horizontal
+              // midpoint and planted at the ground line (pushed down by
+              // treeBottomClearance so it never crowds the lowest
+              // generation row) — not wired to any specific family, so it
+              // never implies a false connection between otherwise-
+              // unrelated lineages that happen to land at the bottom of
+              // the canvas.
+              const trunkCenterXLayout = layout.width / 2;
+              const baseWLayout = clamp(layout.width * 0.045, 22, 70);
+              const topWLayout = baseWLayout * 0.45;
+              const trunkCenterX = translate.x + trunkCenterXLayout * scale;
+              const trunkBottomY = translate.y + (layout.height + treeBottomClearance) * scale;
+              const trunkTopY = translate.y + (layout.height + treeBottomClearance - trunkHeightLayout) * scale;
+              const baseW = baseWLayout * scale;
+              const topW = topWLayout * scale;
+              const flareSpread = baseW * 1.1;
+              const flareTopY = trunkBottomY - baseW * 0.25;
+              return (
+                <React.Fragment>
+                  <Path
+                    d={taperedBranchPath(trunkCenterX, flareTopY, trunkCenterX - flareSpread, trunkBottomY, baseW * 0.5, baseW * 0.16)}
+                    fill={BRANCH_COLOR}
+                    stroke={BRANCH_OUTLINE_COLOR}
+                    strokeWidth={0.5}
+                    opacity={0.85}
+                  />
+                  <Path
+                    d={taperedBranchPath(trunkCenterX, flareTopY, trunkCenterX + flareSpread, trunkBottomY, baseW * 0.5, baseW * 0.16)}
+                    fill={BRANCH_COLOR}
+                    stroke={BRANCH_OUTLINE_COLOR}
+                    strokeWidth={0.5}
+                    opacity={0.85}
+                  />
+                  <Path
+                    d={taperedBranchPath(trunkCenterX, trunkBottomY, trunkCenterX, trunkTopY, baseW, topW, 0.02)}
+                    fill={BRANCH_COLOR}
+                    stroke={BRANCH_OUTLINE_COLOR}
+                    strokeWidth={0.5}
+                  />
+                  <Path
+                    d={taperedBranchPath(trunkCenterX, trunkBottomY, trunkCenterX, trunkTopY, baseW * 0.32, topW * 0.32, 0.02)}
+                    fill={lighten(BRANCH_COLOR, 0.14)}
+                    opacity={0.5}
+                  />
+                </React.Fragment>
+              );
+            })()}
             {layout.connectors.map((c) => {
               const trunkX = translate.x + c.trunkX * scale;
               const trunkTopY = translate.y + c.trunkTopY * scale;
               const busY = translate.y + c.busY * scale;
+              const parentPoints = c.parentPoints.map((pp) => ({
+                x: translate.x + pp.x * scale,
+                y: translate.y + pp.y * scale,
+              }));
               const childPoints = c.children.map((ch) => ({
                 x: translate.x + ch.x * scale,
                 y: translate.y + ch.y * scale,
               }));
               const minX = Math.min(...childPoints.map((p) => p.x));
               const maxX = Math.max(...childPoints.map((p) => p.x));
+              const parentMinX = Math.min(...parentPoints.map((p) => p.x));
+              const parentMaxX = Math.max(...parentPoints.map((p) => p.x));
               // Branch tapers as it splits — thick trunk, narrower bus,
               // thinnest at the twig tip touching each child.
               const trunkW = clamp(7 * scale, 2, 10);
               const busW = clamp(5 * scale, 1.5, 8);
               const dropStartW = clamp(4 * scale, 1.2, 7);
               const dropEndW = clamp(1.6 * scale, 0.8, 3);
+              const bow = bowFor(c.id) * 0.08;
+              const leftBow = bow * 0.6 + bowFor(`${c.id}-L`) * 0.015;
+              const rightBow = -bow * 0.6 + bowFor(`${c.id}-R`) * 0.015;
               return (
                 <React.Fragment key={c.id}>
-                  <Polygon
-                    points={taperedBranch(trunkX, trunkTopY, trunkX, busY, trunkW, busW)}
+                  {/* A short branch from *each* recorded parent's own actual
+                     position down into the trunk — not just a trunk line
+                     sprouting from their midpoint — so both parents still
+                     visibly connect to their child even when they've ended
+                     up sitting far apart in the row (e.g. divorced and each
+                     remarried, now positioned next to a new spouse instead
+                     of each other). A bus bar bridges the two down at the
+                     same height when there are two, the same way the
+                     children's bus below bridges the trunk out to them. */}
+                  {parentPoints.map((pp, i) => (
+                    <Path
+                      key={`parent-${i}`}
+                      d={taperedBranchPath(pp.x, pp.y, pp.x, trunkTopY, dropStartW, trunkW, bowFor(`${c.id}-p${i}`) * 0.05)}
+                      fill={BRANCH_COLOR}
+                      stroke={BRANCH_OUTLINE_COLOR}
+                      strokeWidth={0.5}
+                    />
+                  ))}
+                  {parentMaxX - parentMinX > 0.5 && (
+                    <Path
+                      d={taperedBranchPath(parentMinX, trunkTopY, parentMaxX, trunkTopY, trunkW, trunkW, 0)}
+                      fill={BRANCH_COLOR}
+                      stroke={BRANCH_OUTLINE_COLOR}
+                      strokeWidth={0.5}
+                    />
+                  )}
+                  {/* A soft dark offset copy behind the trunk piece only —
+                     the thickest, most prominent segment — for a little
+                     drop-shadow depth against the branches below it. */}
+                  <Path
+                    d={taperedBranchPath(
+                      trunkX + 1.5 * scale,
+                      trunkTopY + 1.5 * scale,
+                      trunkX + 1.5 * scale,
+                      busY + 1.5 * scale,
+                      trunkW,
+                      busW,
+                      bow
+                    )}
+                    fill={BRANCH_OUTLINE_COLOR}
+                    opacity={0.3}
+                  />
+                  <Path
+                    d={taperedBranchPath(trunkX, trunkTopY, trunkX, busY, trunkW, busW, bow)}
                     fill={BRANCH_COLOR}
                     stroke={BRANCH_OUTLINE_COLOR}
                     strokeWidth={0.5}
+                  />
+                  {/* A thin lighter streak down the trunk piece to fake a
+                     bit of round, cylindrical wood shading. */}
+                  <Path
+                    d={taperedBranchPath(trunkX, trunkTopY, trunkX, busY, trunkW * 0.3, busW * 0.3, bow)}
+                    fill={lighten(BRANCH_COLOR, 0.14)}
+                    opacity={0.55}
                   />
                   {/* Bus segments bridge the trunk (over the parents'
                      midpoint) to each child's x position — always drawn,
@@ -676,25 +1141,39 @@ export default function FamilyTreeScreen({ navigation }: Props) {
                      parents are an unmarried co-parent pair positioned
                      apart from where the child ended up in the next row). */}
                   {minX < trunkX && (
-                    <Polygon
-                      points={taperedBranch(trunkX, busY, minX, busY, busW, dropStartW)}
-                      fill={BRANCH_COLOR}
-                      stroke={BRANCH_OUTLINE_COLOR}
-                      strokeWidth={0.5}
-                    />
+                    <>
+                      <Path
+                        d={taperedBranchPath(trunkX, busY, minX, busY, busW, dropStartW, leftBow)}
+                        fill={BRANCH_COLOR}
+                        stroke={BRANCH_OUTLINE_COLOR}
+                        strokeWidth={0.5}
+                      />
+                      <Path
+                        d={taperedBranchPath(trunkX, busY, minX, busY, busW * 0.3, dropStartW * 0.3, leftBow)}
+                        fill={lighten(BRANCH_COLOR, 0.14)}
+                        opacity={0.5}
+                      />
+                    </>
                   )}
                   {maxX > trunkX && (
-                    <Polygon
-                      points={taperedBranch(trunkX, busY, maxX, busY, busW, dropStartW)}
-                      fill={BRANCH_COLOR}
-                      stroke={BRANCH_OUTLINE_COLOR}
-                      strokeWidth={0.5}
-                    />
+                    <>
+                      <Path
+                        d={taperedBranchPath(trunkX, busY, maxX, busY, busW, dropStartW, rightBow)}
+                        fill={BRANCH_COLOR}
+                        stroke={BRANCH_OUTLINE_COLOR}
+                        strokeWidth={0.5}
+                      />
+                      <Path
+                        d={taperedBranchPath(trunkX, busY, maxX, busY, busW * 0.3, dropStartW * 0.3, rightBow)}
+                        fill={lighten(BRANCH_COLOR, 0.14)}
+                        opacity={0.5}
+                      />
+                    </>
                   )}
                   {childPoints.map((p, i) => (
-                    <Polygon
+                    <Path
                       key={i}
-                      points={taperedBranch(p.x, busY, p.x, p.y, dropStartW, dropEndW)}
+                      d={taperedBranchPath(p.x, busY, p.x, p.y, dropStartW, dropEndW, bowFor(`${c.id}-${i}`) * 0.1)}
                       fill={BRANCH_COLOR}
                       stroke={BRANCH_OUTLINE_COLOR}
                       strokeWidth={0.5}
@@ -733,17 +1212,97 @@ export default function FamilyTreeScreen({ navigation }: Props) {
               // not its top-left corner, so it doesn't drift off its branch.
               const isFocused = person.id === focusedPersonId;
               const growth = isFocused ? 1.35 : 1;
+              const nodeStrokeWidth = isFocused ? clamp(3 * scale, 2, 5) : 1;
+              const hasPhoto = showTreePhotos && !!person.photos?.[0];
+
+              if (hasPhoto) {
+                // A photo node skips the wood-and-leaf styling entirely —
+                // just the photo itself, as a plain rounded square (not the
+                // organic leaf/bud shape), with the name/year label below
+                // it, so the photo reads clearly instead of competing with
+                // a colored, tinted background shape.
+                const photoSize = baseW * growth * PHOTO_NODE_SCALE;
+                const px = baseX + (baseW * growth - photoSize) / 2;
+                const py = baseY;
+                const cornerR = photoSize * 0.14;
+                const nameY = py + photoSize + nameFontSize + 3;
+                const yearY = nameY + subFontSize + 4;
+                const clipId = `photoClip-${person.id}`;
+                return (
+                  <React.Fragment key={person.id}>
+                    <ClipPath id={clipId}>
+                      <Rect x={px} y={py} width={photoSize} height={photoSize} rx={cornerR} />
+                    </ClipPath>
+                    <SvgImage
+                      x={px}
+                      y={py}
+                      width={photoSize}
+                      height={photoSize}
+                      href={person.photos![0]}
+                      preserveAspectRatio="xMidYMid slice"
+                      clipPath={`url(#${clipId})`}
+                    />
+                    <Rect
+                      x={px}
+                      y={py}
+                      width={photoSize}
+                      height={photoSize}
+                      rx={cornerR}
+                      fill="none"
+                      stroke={isFocused ? NODE_TEXT_COLOR : BRANCH_COLOR}
+                      strokeWidth={nodeStrokeWidth}
+                    />
+                    <SvgText
+                      x={px + photoSize / 2}
+                      y={nameY}
+                      fontSize={nameFontSize}
+                      fontWeight="bold"
+                      fill={photoLabelFill}
+                      textAnchor="middle"
+                    >
+                      {formatTreeName(person, nameStyle)}
+                    </SvgText>
+                    <SvgText
+                      x={px + photoSize / 2}
+                      y={yearY}
+                      fontSize={subFontSize}
+                      fill={photoLabelFillSecondary}
+                      textAnchor="middle"
+                    >
+                      {formatYear(person.birthDate) ?? '—'}
+                    </SvgText>
+                    {isCombined &&
+                      (() => {
+                        const treeId = sourceOf.get(person.id)?.treeId;
+                        const treeColor = treeId ? treeColorOf.get(treeId) : undefined;
+                        if (!treeColor) return null;
+                        const isOverlap = overlapIds.has(person.id);
+                        const badgeR = clamp(5 * scale, 3.5, 8);
+                        return (
+                          <Circle
+                            cx={px + photoSize - badgeR * 0.6}
+                            cy={py + badgeR * 0.6}
+                            r={badgeR}
+                            fill={treeColor}
+                            stroke={isOverlap ? OVERLAP_COLOR : colors.surface}
+                            strokeWidth={isOverlap ? clamp(2.5 * scale, 1.5, 4) : 1.5}
+                          />
+                        );
+                      })()}
+                  </React.Fragment>
+                );
+              }
+
               const nw = baseW * growth;
               const nh = baseH * growth;
               const nx = baseX - (nw - baseW) / 2;
               const ny = baseY - (nh - baseH) / 2;
-              const nodeStrokeWidth = isFocused ? clamp(3 * scale, 2, 5) : 1;
               return (
                 <React.Fragment key={person.id}>
                   {isLeaf ? (
                     <>
                       <Path
-                        d={leafPath(nx, ny, nw, nh)}
+                        d={leafPath(nx, ny, nw, nh, (hashId(person.id) % 21 - 10) / 10)}
                         fill={tintForGender(LEAF_COLORS[hashId(person.id) % LEAF_COLORS.length], person.gender)}
                         stroke={isFocused ? NODE_TEXT_COLOR : BRANCH_COLOR}
                         strokeWidth={nodeStrokeWidth}
@@ -757,15 +1316,27 @@ export default function FamilyTreeScreen({ navigation }: Props) {
                         strokeWidth={0.75}
                         opacity={0.45}
                       />
+                      <Path
+                        d={leafVeinsPath(nx, ny, nw, nh)}
+                        stroke={BRANCH_COLOR}
+                        strokeWidth={0.6}
+                        opacity={0.35}
+                        fill="none"
+                      />
                     </>
                   ) : (
-                    <Rect
-                      x={nx}
-                      y={ny}
-                      width={nw}
-                      height={nh}
-                      rx={nw / 2.5}
-                      ry={nh / 2.5}
+                    // Parent (bud) nodes shrink in from the same slot a leaf
+                    // would fill — they sit right beside their spouse's node
+                    // with only a sliver of gap for the heart symbol between
+                    // them, and a full-size body (even a mostly-flat one)
+                    // crowds that gap and covers the heart.
+                    <Path
+                      d={budPath(
+                        nx + nw * (1 - BUD_SHRINK) / 2,
+                        ny + nh * (1 - BUD_SHRINK) / 2,
+                        nw * BUD_SHRINK,
+                        nh * BUD_SHRINK
+                      )}
                       fill={tintForGender(BUD_COLOR, person.gender)}
                       stroke={isFocused ? NODE_TEXT_COLOR : BRANCH_COLOR}
                       strokeWidth={nodeStrokeWidth}
@@ -813,7 +1384,57 @@ export default function FamilyTreeScreen({ navigation }: Props) {
                 </React.Fragment>
               );
             })}
+            {isExportingTree && (
+              <>
+                <Rect
+                  x={0}
+                  y={0}
+                  width={SHARE_GUTTER_WIDTH}
+                  height={(layout.height + treeBottomClearance + CANOPY_OUTLINE_PAD * 2) * EXPORT_SCALE}
+                  fill={colors.surface}
+                />
+                <Line
+                  x1={SHARE_GUTTER_WIDTH}
+                  y1={0}
+                  x2={SHARE_GUTTER_WIDTH}
+                  y2={(layout.height + treeBottomClearance + CANOPY_OUTLINE_PAD * 2) * EXPORT_SCALE}
+                  stroke={colors.border}
+                  strokeWidth={1}
+                />
+                {layout.generationLabels.map((g) => {
+                  const y = translate.y + g.y * scale;
+                  const rangeLines = yearRangeLines(g.minYear, g.maxYear);
+                  return (
+                    <React.Fragment key={g.gen}>
+                      <SvgText
+                        x={SHARE_GUTTER_WIDTH / 2}
+                        y={y - 3}
+                        fontSize={12}
+                        fontWeight="bold"
+                        fill={colors.text}
+                        textAnchor="middle"
+                      >
+                        {g.count}
+                      </SvgText>
+                      {rangeLines.map((line, i) => (
+                        <SvgText
+                          key={i}
+                          x={SHARE_GUTTER_WIDTH / 2}
+                          y={y + 10 + i * 11}
+                          fontSize={9}
+                          fill={colors.textSecondary}
+                          textAnchor="middle"
+                        >
+                          {line}
+                        </SvgText>
+                      ))}
+                    </React.Fragment>
+                  );
+                })}
+              </>
+            )}
           </Svg>
+          </View>
         </View>
       </View>
       <Text style={styles.hint}>
@@ -960,8 +1581,8 @@ function makeStyles(colors: ThemeColors, isDarkMode = false) {
   return StyleSheet.create({
     safe: { flex: 1, backgroundColor: colors.background },
     header: { paddingHorizontal: 12, paddingTop: 8, paddingBottom: 4 },
-    titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-    title: { fontSize: 17, fontWeight: '700', color: textColor },
+    title: { fontSize: 28, fontWeight: '700', color: colors.text },
+    titleActions: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 4 },
     showAllButton: {
       paddingHorizontal: 10,
       paddingVertical: 4,
@@ -969,11 +1590,39 @@ function makeStyles(colors: ThemeColors, isDarkMode = false) {
       backgroundColor: colors.primary,
     },
     showAllButtonText: { fontSize: 12, fontWeight: '700', color: colors.primaryText },
+    shareIconButton: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 10,
+      height: 30,
+      borderRadius: 15,
+      backgroundColor: colors.surfaceAlt,
+    },
+    shareIconText: { fontSize: 14 },
+    shareIconLabel: { fontSize: 12, fontWeight: '600', color: textColor },
     legend: { flexDirection: 'row', marginTop: 4, gap: 10, flexWrap: 'wrap' },
     legendItem: { flexDirection: 'row', alignItems: 'center', gap: 4 },
     legendSwatch: { width: 10, height: 2.5, borderRadius: 2 },
     legendGlyph: { fontSize: 12, lineHeight: 12 },
     legendText: { fontSize: 9, color: textSecondaryColor },
+    canvasRow: { flex: 1, flexDirection: 'row' },
+    genGutter: {
+      width: 58,
+      overflow: 'hidden',
+      borderRightWidth: StyleSheet.hairlineWidth,
+      borderRightColor: colors.border,
+    },
+    genLabelRow: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
+      height: 46,
+      alignItems: 'center',
+      justifyContent: 'center',
+    },
+    genLabelCount: { fontWeight: '700', color: textColor },
+    genLabelRange: { color: textSecondaryColor },
     canvasWrap: { flex: 1 },
     hint: { fontSize: 10, color: textSecondaryColor, textAlign: 'center', paddingVertical: 4 },
     emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 },

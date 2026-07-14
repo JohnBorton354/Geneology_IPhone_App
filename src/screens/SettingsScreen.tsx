@@ -1,5 +1,5 @@
 import React, { useMemo } from 'react';
-import { View, Text, StyleSheet, Pressable, SafeAreaView, ScrollView } from 'react-native';
+import { View, Text, StyleSheet, Pressable, SafeAreaView, ScrollView, Switch } from 'react-native';
 import type { TabScreenProps } from '../types/navigation';
 import { useTheme } from '../theme/ThemeContext';
 import { ThemeColors, ThemeName, THEME_LABELS, THEMES } from '../theme/colors';
@@ -19,7 +19,7 @@ const THEME_DESCRIPTIONS: Record<ThemeName, string> = {
 
 export default function SettingsScreen({}: Props) {
   const { themeName, colors, setThemeName } = useTheme();
-  const { nameStyle, setNameStyle } = useTreeSettings();
+  const { nameStyle, setNameStyle, showTreePhotos, setShowTreePhotos } = useTreeSettings();
   const { listTextSize, setListTextSize } = useListSettings();
   const styles = useMemo(() => makeStyles(colors), [colors]);
 
@@ -74,6 +74,21 @@ export default function SettingsScreen({}: Props) {
             </Pressable>
           );
         })}
+
+        <Text style={[styles.sectionTitle, { marginTop: 20 }]}>Tree Photos</Text>
+        <Text style={styles.sectionHint}>
+          Show each person's profile picture right on their node in the Tree tab, instead of just their name.
+        </Text>
+        <View style={styles.card}>
+          <View style={styles.cardText}>
+            <Text style={styles.cardTitle}>Show Profile Pictures</Text>
+          </View>
+          <Switch
+            value={showTreePhotos}
+            onValueChange={setShowTreePhotos}
+            trackColor={{ true: colors.primary }}
+          />
+        </View>
 
         <Text style={[styles.sectionTitle, { marginTop: 20 }]}>List Text Size</Text>
         <Text style={styles.sectionHint}>How large names and details appear in the List tab.</Text>
